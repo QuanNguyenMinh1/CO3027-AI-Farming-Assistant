@@ -1,0 +1,12 @@
+﻿version: "2"
+authtoken: 3H2gbVSWT5nqAtMJqEM8KlHRdf2_2tMpCzBRm1JYFC1hGkxBr
+
+tunnels:
+  nongtroai_app:
+    proto: http
+    addr: 8000
+    hostname: tracing-frame-backup.ngrok-free.dev
+
+  minio_s3:
+    proto: http
+    addr: 9000

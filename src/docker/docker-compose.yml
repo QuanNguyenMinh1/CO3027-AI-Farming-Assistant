@@ -1,0 +1,55 @@
+name: nongtroai
+
+services:
+  postgres:
+    image: postgis/postgis:16-3.4
+    container_name: nongtroai_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: admin123
+      POSTGRES_DB: nongtroai_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - nongtroai_pgdata:/var/lib/postgresql/data
+
+  minio:
+    image: minio/minio
+    container_name: nongtroai_minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: admin
+      MINIO_ROOT_PASSWORD: password123
+      MINIO_API_CORS_ALLOW_ORIGIN: "*"
+      MINIO_BROWSER_CORS_ALLOW_ORIGIN: "*"
+      MINIO_DOMAIN: ""
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - nongtroai_minio_data:/data
+    restart: unless-stopped
+
+  backend:
+    build: ../backend
+    container_name: nongtroai_backend
+    ports:
+      - "8000:8000"
+    depends_on:
+      - postgres
+      - minio
+    volumes:
+      - ../mobile/build/web:/app/static_web
+    environment:
+      DATABASE_URL: postgresql://admin:admin123@postgres:5432/nongtroai_db
+      MINIO_ENDPOINT: minio:9000
+    env_file:
+      - ../backend/.env
+    restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+volumes:
+  nongtroai_pgdata:
+  nongtroai_minio_data:
