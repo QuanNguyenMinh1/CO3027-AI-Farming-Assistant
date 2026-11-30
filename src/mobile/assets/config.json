@@ -1,0 +1,5 @@
+﻿{
+  "WEB_URL": "https://tracing-frame-backup.ngrok-free.dev",
+  "BACKEND_URL": "",
+  "MINIO_URL": "http://localhost:9000"
+}
