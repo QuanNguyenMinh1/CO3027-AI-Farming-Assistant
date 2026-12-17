@@ -1,3 +1,6 @@
+typedef JsonMap = Map<String, dynamic>;
+typedef StringList = List<String>;
+
 enum UserRole {
   farmer,
   caretaker,
@@ -42,11 +45,11 @@ class UserProfile {
       case 'FARMER_99K':
         return 'Gói Nông hộ (99.000đ/tháng • Tối đa 2 khu)';
       case 'PROMO_79K':
-        return 'Gói Ưu đãi Nông hộ (79.000đ/tháng – Mô phỏng • Tối đa 2 khu)';
+        return 'Gói Ưu đãi Nông hộ (79.000đ/tháng • Tối đa 2 khu)';
       case 'COOP_499K':
         return 'Gói Tổ chức / HTX (499.000đ/tháng • Tối đa 6 khu)';
       default:
-        return 'Dùng thử MVP 14 ngày (0đ)';
+        return 'Gói Dùng thử 14 ngày (0đ)';
     }
   }
 }
@@ -63,6 +66,7 @@ class FarmZone {
   double temp;
   DateTime recordedAt;
   bool isConfirmed;
+  List<int> assignedCaretakerIds;
 
   FarmZone({
     required this.id,
@@ -76,20 +80,32 @@ class FarmZone {
     required this.temp,
     required this.recordedAt,
     this.isConfirmed = false,
-  });
+    List<int>? assignedCaretakerIds,
+  }) : assignedCaretakerIds = assignedCaretakerIds ?? [];
 
   int get delayMinutes => DateTime.now().difference(recordedAt).inMinutes;
   bool get isStale => delayMinutes > 60;
   bool get isOutOfThreshold => soilMoisture < moistureMin || soilMoisture > moistureMax;
   bool get needsFieldCheck => isOutOfThreshold && !isConfirmed;
 
-  factory FarmZone.fromJson(Map<String, dynamic> json) {
+  bool canAccess(UserProfile user) {
+    if (user.role == UserRole.coopManager) return true;
+    if (user.role == UserRole.farmer) return ownerId == user.id;
+    return assignedCaretakerIds.contains(user.id);
+  }
+
+  factory FarmZone.fromJson(JsonMap json) {
+    final rawCaretakers = json['assigned_caretaker_ids'];
+    final List<int> parsedCaretakers = rawCaretakers is List
+        ? rawCaretakers.map((e) => int.tryParse(e.toString()) ?? 0).where((e) => e > 0).toList()
+        : [];
+
     return FarmZone(
       id: json['id'] ?? 0,
       ownerId: json['owner_id'] ?? 1,
       name: json['name'] ?? 'Khu canh tác',
-      cropType: json['crop_type'] ?? 'Dưa leo Baby VietGAP',
-      nodeId: json['node_id'] ?? 'NODE_01',
+      cropType: json['crop_type'] ?? 'Canh tác tổng hợp VietGAP',
+      nodeId: json['node_id'] ?? 'NODE-01',
       moistureMin: (json['moisture_min'] as num?)?.toDouble() ?? 60.0,
       moistureMax: (json['moisture_max'] as num?)?.toDouble() ?? 80.0,
       soilMoisture: (json['soil_moisture'] as num?)?.toDouble() ?? 65.0,
@@ -98,6 +114,7 @@ class FarmZone {
           ? (DateTime.tryParse(json['recorded_at'].toString()) ?? DateTime.now())
           : DateTime.now(),
       isConfirmed: json['is_confirmed'] ?? false,
+      assignedCaretakerIds: parsedCaretakers,
     );
   }
 }
@@ -108,7 +125,7 @@ class FieldLogEntry {
   final String zoneName;
   final String authorName;
   final String note;
-  final String? imageDataUrl;
+  final StringList imageDataUrls;
   final bool isConfirmed;
   final DateTime createdAt;
   bool isPendingSync;
@@ -119,35 +136,44 @@ class FieldLogEntry {
     required this.zoneName,
     required this.authorName,
     required this.note,
-    this.imageDataUrl,
+    StringList? imageDataUrls,
     required this.isConfirmed,
     required this.createdAt,
     this.isPendingSync = false,
-  });
+  }) : imageDataUrls = imageDataUrls ?? [];
 
-  Map<String, dynamic> toJson() => {
+  JsonMap toJson() => {
         'id': id,
         'zone_id': zoneId,
         'zone_name': zoneName,
         'author_name': authorName,
         'note': note,
-        'image_data_url': imageDataUrl,
+        'image_data_urls': imageDataUrls,
         'is_confirmed': isConfirmed,
         'created_at': createdAt.toIso8601String(),
         'is_pending_sync': isPendingSync,
       };
 
-  factory FieldLogEntry.fromJson(Map<String, dynamic> json) => FieldLogEntry(
-        id: json['id']?.toString() ?? DateTime.now().millisecondsSinceEpoch.toString(),
-        zoneId: json['zone_id'] ?? 1,
-        zoneName: json['zone_name'] ?? 'Khu A',
-        authorName: json['author_name'] ?? 'Người chăm sóc',
-        note: json['note'] ?? '',
-        imageDataUrl: json['image_data_url'],
-        isConfirmed: json['is_confirmed'] ?? true,
-        createdAt: DateTime.tryParse(json['created_at']?.toString() ?? '') ?? DateTime.now(),
-        isPendingSync: json['is_pending_sync'] ?? false,
-      );
+  factory FieldLogEntry.fromJson(JsonMap json) {
+    StringList imgs = [];
+    if (json['image_data_urls'] is List) {
+      imgs = (json['image_data_urls'] as List).map((e) => e.toString()).toList();
+    } else if (json['image_data_url'] != null && json['image_data_url'].toString().isNotEmpty) {
+      imgs = [json['image_data_url'].toString()];
+    }
+
+    return FieldLogEntry(
+      id: json['id']?.toString() ?? DateTime.now().millisecondsSinceEpoch.toString(),
+      zoneId: json['zone_id'] ?? 1,
+      zoneName: json['zone_name'] ?? 'Khu A',
+      authorName: json['author_name'] ?? 'Người chăm sóc',
+      note: json['note'] ?? '',
+      imageDataUrls: imgs,
+      isConfirmed: json['is_confirmed'] ?? true,
+      createdAt: DateTime.tryParse(json['created_at']?.toString() ?? '') ?? DateTime.now(),
+      isPendingSync: json['is_pending_sync'] ?? false,
+    );
+  }
 }
 
 class MaterialItem {
