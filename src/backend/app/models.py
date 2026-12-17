@@ -1,23 +1,65 @@
-from sqlalchemy import Column, Integer, Float, String, DateTime, ForeignKey, Text
+from sqlalchemy import Column, Integer, Float, String, DateTime, ForeignKey, Text, Boolean
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
-from geoalchemy2 import Geometry
-
 from app.database import Base
 
 
-class TreeTelemetry(Base):
-    __tablename__ = "tree_telemetry"
+class FarmZone(Base):
+    __tablename__ = "farm_zones"
 
-    id = Column(Integer, primary_key=True)
-    aruco_id = Column(String)
-    latitude = Column(Float)
-    longitude = Column(Float)
-    disease = Column(String)
-    confidence = Column(Float)
-    image_url = Column(String)
+    id = Column(Integer, primary_key=True, index=True)
+    owner_id = Column(Integer, nullable=False, index=True)
+    name = Column(String(150), nullable=False)
+    crop_type = Column(String(120), default="Canh tác tổng hợp VietGAP")
+    node_id = Column(String(50), nullable=False)
+    moisture_min = Column(Float, default=60.0)
+    moisture_max = Column(Float, default=80.0)
+    soil_moisture = Column(Float, default=65.0)
+    temperature = Column(Float, default=29.5)
+    recorded_at = Column(DateTime, server_default=func.now())
+    is_confirmed = Column(Boolean, default=False)
+    assigned_caretaker_ids = Column(Text, default="[]")  # Danh sách ID nhân sự chăm sóc (JSON)
+
+
+class TelemetryRecord(Base):
+    __tablename__ = "telemetry_records"
+
+    id = Column(Integer, primary_key=True, index=True)
+    zone_id = Column(Integer, ForeignKey("farm_zones.id"), nullable=False, index=True)
+    node_id = Column(String(50), nullable=False)
+    soil_moisture = Column(Float, nullable=False)
+    temperature = Column(Float, nullable=False)
+    recorded_at = Column(DateTime, server_default=func.now())
+
+
+class FieldLog(Base):
+    __tablename__ = "field_logs"
+
+    id = Column(String(64), primary_key=True, index=True)
+    zone_id = Column(Integer, ForeignKey("farm_zones.id"), nullable=False, index=True)
+    zone_name = Column(String(150), nullable=False)
+    author_id = Column(Integer, nullable=False)
+    author_name = Column(String(120), nullable=False)
+    note = Column(Text, nullable=False)
+    image_urls = Column(Text, default="[]")  # Danh sách URL ảnh lưu trên MinIO (JSON)
+    is_confirmed = Column(Boolean, default=True)
     created_at = Column(DateTime, server_default=func.now())
-    location = Column(Geometry("POINT", srid=4326))
+
+
+class MaterialItemModel(Base):
+    __tablename__ = "materials"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(200), nullable=False)
+    category = Column(String(80), default="Phân bón")
+    spec_unit = Column(String(50), nullable=False)
+    ref_price = Column(Float, nullable=True)
+    composition = Column(Text, nullable=False)
+    usage_guide = Column(Text, nullable=False)
+    source_name = Column(String(255), nullable=False)
+    source_url = Column(Text, default="")
+    verified_at = Column(String(30), nullable=False)
+    is_approved = Column(Boolean, default=True)
 
 
 class Shop(Base):
@@ -27,9 +69,6 @@ class Shop(Base):
     name = Column(String(150), nullable=False)
     owner_name = Column(String(100))
     address = Column(String(255))
-    latitude = Column(Float, nullable=False)
-    longitude = Column(Float, nullable=False)
-    location = Column(Geometry("POINT", srid=4326))
     products = relationship("Product", back_populates="shop")
 
 
@@ -38,9 +77,8 @@ class Product(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     shop_id = Column(Integer, ForeignKey("shops.id"))
-    aruco_tree_code = Column(String(50), nullable=True)
     name = Column(String(200), nullable=False)
-    category = Column(String(100), default="Rau củ hữu cơ")
+    category = Column(String(100), default="Nông sản VietGAP")
     price = Column(Float, nullable=False)
     unit = Column(String(30), default="kg")
     stock = Column(Integer, default=50)
