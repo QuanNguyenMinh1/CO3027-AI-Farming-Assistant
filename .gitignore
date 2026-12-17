@@ -1,13 +1,11 @@
-# Python / FastAPI
-venv/
-.venv/
+ngrok.yml
+.env
+*.log
 __pycache__/
 *.pyc
-.env
-
-# Flutter
-.dart_tool/
-.build/
-build/
-.idea/
-.vscode/
+src/mobile/.dart_tool/
+src/mobile/build/windows/
+src/mobile/build/linux/
+src/mobile/build/android/
+backup_data.sql
+web_proxy.py
