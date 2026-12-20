@@ -14,6 +14,7 @@ from app.database import Base, SessionLocal, engine
 from app.models import FarmZone, MaterialItemModel
 from app.routers.marketplace import router as marketplace_router
 from app.routers.telemetry import router as telemetry_router
+from app.routers.auth_billing import router as auth_billing_router
 
 Base.metadata.create_all(bind=engine)
 
@@ -134,6 +135,7 @@ seed_initial_agronomy_data()
 
 # Gắn trực tiếp router giám sát IoT, RBAC, MinIO Field Logs, Nạp vật tư & AI
 app.include_router(telemetry_router, prefix="/api/v1")
+app.include_router(auth_billing_router, prefix="/api/v1")
 app.include_router(marketplace_router, prefix="/api/v1")
 
 SETTLED_TXNS = set()

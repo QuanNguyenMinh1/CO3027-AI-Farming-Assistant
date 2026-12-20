@@ -1,3 +1,4 @@
+
 // ignore_for_file: avoid_web_libraries_in_flutter, deprecated_member_use
 import 'dart:async';
 import 'dart:convert';
@@ -5,11 +6,23 @@ import 'dart:html' as html;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
+import 'package:intl/intl.dart';
 import '../models/nong_tro_models.dart';
 
 class NongTroService {
   static String? _cachedBaseUrl;
   static const String _offlineLogsStorageKey = 'nong_tro_ai_offline_field_logs_v3';
+  static const String _tokenStorageKey = 'nong_tro_ai_access_token_v1';
+  static final NumberFormat _vndFmt = NumberFormat('#,###', 'vi_VN');
+
+  static const Set<String> _genericMaterialWords = {
+    'phan', 'phân', 'bon', 'bón', 'gia', 'giá', 'quy', 'cach', 'cách',
+    'bao', 'nhieu', 'nhiêu', 'loai', 'loại', 'hat', 'hạt', 'giong', 'giống',
+    'huu', 'hữu', 'co', 'cơ', 'cay', 'cây', 'trong', 'trồng', 'cho', 'cua',
+    'của', 'voi', 'với', 'nao', 'nào', 'duoc', 'được', 'can', 'cần', 'mua',
+    'goi', 'gói', 'chai', 'nha', 'nhà', 'cong', 'công', 'dung', 'dụng',
+    'thanh', 'thành', 'tham', 'khao', 'khảo', 'thuoc', 'thuốc',
+  };
 
   static const Map<String, String> defaultHeaders = {
     'Content-Type': 'application/json',
@@ -18,12 +31,38 @@ class NongTroService {
     'bypass-tunnel-reminder': 'true',
   };
 
+  // static Future<String> getBaseUrl() async {
+  //   if (_cachedBaseUrl != null) return _cachedBaseUrl!;
+  //   try {
+  //     final configString = await rootBundle.loadString('assets/config.json');
+  //     final JsonMap config = JsonMap.from(jsonDecode(configString));
+  //     final url = (config['BACKEND_URL'] ?? config['server_url'] ?? '').toString();
+  //     if (url.isNotEmpty) {
+  //       _cachedBaseUrl = url.replaceAll(RegExp(r'/$'), '');
+  //       return _cachedBaseUrl!;
+  //     }
+  //   } catch (e) {
+  //     if (kDebugMode) debugPrint('Dùng URL mặc định local: $e');
+  //   }
+  //   _cachedBaseUrl = 'http://127.0.0.1:8000';
+  //   return _cachedBaseUrl!;
+  // }
+  
   static Future<String> getBaseUrl() async {
     if (_cachedBaseUrl != null) return _cachedBaseUrl!;
+
+    // 1. Khi mở web trực tiếp từ backend (port 8000): luôn dùng đúng origin đang mở
+    //    (localhost:8000 hoặc 127.0.0.1:8000...) để khỏi dính CORS và tránh config.json cũ ghi đè.
+    if (kIsWeb && Uri.base.port == 8000) {
+      _cachedBaseUrl = Uri.base.origin;
+      return _cachedBaseUrl!;
+    }
+
+    // 2. Đọc URL từ assets/config.json (khi chạy qua ngrok/domain riêng hoặc flutter run)
     try {
       final configString = await rootBundle.loadString('assets/config.json');
       final JsonMap config = JsonMap.from(jsonDecode(configString));
-      final url = (config['BACKEND_URL'] ?? config['server_url'] ?? '').toString();
+      final url = (config['BACKEND_URL'] ?? config['server_url'] ?? '').toString().trim();
       if (url.isNotEmpty) {
         _cachedBaseUrl = url.replaceAll(RegExp(r'/$'), '');
         return _cachedBaseUrl!;
@@ -31,105 +70,302 @@ class NongTroService {
     } catch (e) {
       if (kDebugMode) debugPrint('Dùng URL mặc định local: $e');
     }
-    _cachedBaseUrl = 'http://127.0.0.1:8000';
+
+    // 3. Fallback local: khớp hostname khi chạy web (vd: localhost:60052 -> localhost:8000)
+    if (kIsWeb && (Uri.base.host == 'localhost' || Uri.base.host == '127.0.0.1')) {
+      _cachedBaseUrl = 'http://${Uri.base.host}:8000';
+    } else {
+      _cachedBaseUrl = 'http://127.0.0.1:8000';
+    }
     return _cachedBaseUrl!;
   }
 
-  static List<UserProfile> getAccounts() => [
-        UserProfile(
-          id: 1,
-          username: 'nguyenvanba',
-          fullName: 'Anh Nguyễn Văn Ba',
-          role: UserRole.farmer,
-          planType: 'TRIAL_14D',
-          trialEndAt: DateTime.now().add(const Duration(days: 14)),
-        ),
-        UserProfile(
-          id: 2,
-          username: 'lethilan_cs',
-          fullName: 'Chị Lê Thị Lan (Nhân công)',
-          role: UserRole.caretaker,
-          planType: 'TRIAL_14D',
-          trialEndAt: DateTime.now().add(const Duration(days: 14)),
-        ),
-        UserProfile(
-          id: 4,
-          username: 'phamvanhung_cs',
-          fullName: 'Anh Phạm Văn Hùng (Nhân công)',
-          role: UserRole.caretaker,
-          planType: 'TRIAL_14D',
-          trialEndAt: DateTime.now().add(const Duration(days: 14)),
-        ),
-        UserProfile(
-          id: 3,
-          username: 'tranminhtuan_htx',
-          fullName: 'Ông Trần Minh Tuấn (GĐ HTX)',
-          role: UserRole.coopManager,
-          planType: 'COOP_499K',
-          trialEndAt: DateTime.now().add(const Duration(days: 28)),
-        ),
-      ];
+  static String formatVnd(double amount) => '${_vndFmt.format(amount.round())}đ';
 
-  static List<FarmZone> getInitialZones() {
-    final now = DateTime.now();
-    return [
-      FarmZone(
-        id: 101,
-        ownerId: 1,
-        name: 'Khu A – Nhà màng Rau ăn quả',
-        cropType: 'Rau ăn quả VietGAP',
-        nodeId: 'NODE-01',
-        moistureMin: 60.0,
-        moistureMax: 80.0,
-        soilMoisture: 48.5,
-        temp: 33.2,
-        recordedAt: now.subtract(const Duration(minutes: 6)),
-        isConfirmed: false,
-        assignedCaretakerIds: [2],
-      ),
-      FarmZone(
-        id: 102,
-        ownerId: 1,
-        name: 'Khu B – Luống Rau màu hữu cơ',
-        cropType: 'Rau ăn lá & Củ quả',
-        nodeId: 'NODE-02',
-        moistureMin: 60.0,
-        moistureMax: 80.0,
-        soilMoisture: 67.0,
-        temp: 29.8,
-        recordedAt: now.subtract(const Duration(minutes: 11)),
-        isConfirmed: true,
-        assignedCaretakerIds: [],
-      ),
-      FarmZone(
-        id: 103,
-        ownerId: 3,
-        name: 'Khu C – Vườn Cây ăn trái HTX 01',
-        cropType: 'Cây ăn trái VietGAP',
-        nodeId: 'NODE-HTX-03',
-        moistureMin: 60.0,
-        moistureMax: 80.0,
-        soilMoisture: 62.4,
-        temp: 28.5,
-        recordedAt: now.subtract(const Duration(minutes: 75)),
-        isConfirmed: false,
-        assignedCaretakerIds: [4],
-      ),
-      FarmZone(
-        id: 104,
-        ownerId: 3,
-        name: 'Khu D – Nhà lưới Nông sản HTX 02',
-        cropType: 'Canh tác nhà lưới tổng hợp',
-        nodeId: 'NODE-HTX-04',
-        moistureMin: 60.0,
-        moistureMax: 80.0,
-        soilMoisture: 71.0,
-        temp: 27.6,
-        recordedAt: now.subtract(const Duration(minutes: 8)),
-        isConfirmed: true,
-        assignedCaretakerIds: [2, 4],
-      ),
-    ];
+  String? getAccessToken() {
+    try {
+      final raw = html.window.localStorage[_tokenStorageKey];
+      return (raw != null && raw.isNotEmpty) ? raw : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void saveAccessToken(String? token) {
+    try {
+      if (token == null || token.isEmpty) {
+        html.window.localStorage.remove(_tokenStorageKey);
+      } else {
+        html.window.localStorage[_tokenStorageKey] = token;
+      }
+    } catch (_) {}
+  }
+
+  Map<String, String> _authHeaders() {
+    final token = getAccessToken();
+    if (token == null) return defaultHeaders;
+    return {...defaultHeaders, 'Authorization': 'Bearer $token'};
+  }
+
+  String _extractError(http.Response res, String fallback) {
+    try {
+      final body = jsonDecode(utf8.decode(res.bodyBytes));
+      if (body is Map && body['detail'] != null) {
+        return body['detail'].toString();
+      }
+    } catch (_) {}
+    return fallback;
+  }
+
+  Future<({UserProfile? user, String? error})> registerAccount({
+    required String username,
+    required String fullName,
+    required String phone,
+    required String password,
+    required UserRole role,
+  }) async {
+    try {
+      final baseUrl = await getBaseUrl();
+      final res = await http
+          .post(
+            Uri.parse('$baseUrl/api/v1/auth/register'),
+            headers: defaultHeaders,
+            body: jsonEncode({
+              'username': username.trim(),
+              'full_name': fullName.trim(),
+              'phone': phone.trim().isEmpty ? null : phone.trim(),
+              'password': password,
+              'role': role.name,
+            }),
+          )
+          .timeout(const Duration(seconds: 8));
+
+      if (res.statusCode == 200) {
+        final data = JsonMap.from(jsonDecode(utf8.decode(res.bodyBytes)));
+        saveAccessToken(data['access_token']?.toString());
+        return (user: UserProfile.fromJson(JsonMap.from(data['user'])), error: null);
+      }
+      return (user: null, error: _extractError(res, 'Không thể đăng ký lúc này. Vui lòng thử lại.'));
+    } catch (_) {
+      return (user: null, error: 'Không kết nối được máy chủ. Vui lòng kiểm tra mạng.');
+    }
+  }
+
+  Future<({UserProfile? user, String? error})> loginAccount({
+    required String username,
+    required String password,
+  }) async {
+    try {
+      final baseUrl = await getBaseUrl();
+      final res = await http
+          .post(
+            Uri.parse('$baseUrl/api/v1/auth/login'),
+            headers: defaultHeaders,
+            body: jsonEncode({
+              'username': username.trim(),
+              'password': password,
+            }),
+          )
+          .timeout(const Duration(seconds: 8));
+
+      if (res.statusCode == 200) {
+        final data = JsonMap.from(jsonDecode(utf8.decode(res.bodyBytes)));
+        saveAccessToken(data['access_token']?.toString());
+        return (user: UserProfile.fromJson(JsonMap.from(data['user'])), error: null);
+      }
+      return (user: null, error: _extractError(res, 'Tên đăng nhập hoặc mật khẩu chưa đúng.'));
+    } catch (_) {
+      return (user: null, error: 'Không kết nối được máy chủ. Vui lòng kiểm tra mạng.');
+    }
+  }
+
+  void logout() => saveAccessToken(null);
+
+  Future<UserProfile?> fetchCurrentUser() async {
+    if (getAccessToken() == null) return null;
+    try {
+      final baseUrl = await getBaseUrl();
+      final res = await http
+          .get(Uri.parse('$baseUrl/api/v1/auth/me'), headers: _authHeaders())
+          .timeout(const Duration(seconds: 6));
+      // if (res.statusCode == 200) {
+      //   return UserProfile.fromJson(JsonMap.from(jsonDecode(utf8.decode(res.bodyBytes))));
+      // }
+      if (res.statusCode == 200) {
+        final decoded = JsonMap.from(jsonDecode(utf8.decode(res.bodyBytes)));
+        final userJson = decoded['user'] is Map
+            ? JsonMap.from(decoded['user'] as Map)
+            : decoded;
+        return UserProfile.fromJson(userJson);
+      }
+      if (res.statusCode == 401) {
+        saveAccessToken(null);
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<List<UserProfile>> fetchCaretakers() async {
+    try {
+      final baseUrl = await getBaseUrl();
+      final res = await http
+          .get(Uri.parse('$baseUrl/api/v1/caretakers'), headers: _authHeaders())
+          .timeout(const Duration(seconds: 6));
+      if (res.statusCode == 200) {
+        final List<dynamic> list = jsonDecode(utf8.decode(res.bodyBytes));
+        return list.map((e) => UserProfile.fromJson(JsonMap.from(e))).toList();
+      }
+    } catch (_) {}
+    return [];
+  }
+
+  Future<({List<FarmZone> zones, bool ok})> fetchZones() async {
+    try {
+      final baseUrl = await getBaseUrl();
+      final res = await http
+          .get(Uri.parse('$baseUrl/api/v1/zones'), headers: _authHeaders())
+          .timeout(const Duration(seconds: 6));
+      if (res.statusCode == 200) {
+        final List<dynamic> list = jsonDecode(utf8.decode(res.bodyBytes));
+        return (
+          zones: list.map((e) => FarmZone.fromJson(JsonMap.from(e))).toList(),
+          ok: true,
+        );
+      }
+    } catch (_) {}
+    return (zones: <FarmZone>[], ok: false);
+  }
+
+  Future<({FarmZone? zone, String? error})> createZone({
+    required String name,
+    required String cropType,
+    required String nodeId,
+    double moistureMin = 60.0,
+    double moistureMax = 80.0,
+  }) async {
+    try {
+      final baseUrl = await getBaseUrl();
+      final res = await http
+          .post(
+            Uri.parse('$baseUrl/api/v1/zones'),
+            headers: _authHeaders(),
+            body: jsonEncode({
+              'name': name.trim(),
+              'crop_type': cropType.trim(),
+              'node_id': nodeId.trim(),
+              'moisture_min': moistureMin,
+              'moisture_max': moistureMax,
+            }),
+          )
+          .timeout(const Duration(seconds: 6));
+      if (res.statusCode == 200) {
+        return (
+          zone: FarmZone.fromJson(JsonMap.from(jsonDecode(utf8.decode(res.bodyBytes)))),
+          error: null,
+        );
+      }
+      return (zone: null, error: _extractError(res, 'Không thể tạo khu vườn.'));
+    } catch (_) {
+      return (zone: null, error: 'Chưa kết nối được máy chủ.');
+    }
+  }
+
+  Future<String?> assignCaretakerToZone({
+    required UserProfile requester,
+    required FarmZone zone,
+    required int caretakerId,
+    required bool assign,
+  }) async {
+    try {
+      final baseUrl = await getBaseUrl();
+      final res = await http
+          .post(
+            Uri.parse('$baseUrl/api/v1/zones/${zone.id}/assign-caretaker'),
+            headers: _authHeaders(),
+            body: jsonEncode({
+              'requester_id': requester.id,
+              'requester_role': requester.role.name,
+              'caretaker_id': caretakerId,
+              'assign': assign,
+            }),
+          )
+          .timeout(const Duration(seconds: 5));
+
+      if (res.statusCode == 200) {
+        if (assign) {
+          if (!zone.assignedCaretakerIds.contains(caretakerId)) {
+            zone.assignedCaretakerIds.add(caretakerId);
+          }
+        } else {
+          zone.assignedCaretakerIds.remove(caretakerId);
+        }
+        return null;
+      }
+      return _extractError(res, 'Không thể cập nhật phân công lúc này.');
+    } catch (_) {
+      return 'Chưa kết nối được máy chủ. Vui lòng kiểm tra mạng.';
+    }
+  }
+
+  Future<({String? paymentUrl, String? txnRef, String? error})> createVnpayPayment(String planCode) async {
+    try {
+      final baseUrl = await getBaseUrl();
+      final res = await http
+          .post(
+            Uri.parse('$baseUrl/api/v1/billing/vnpay/create'),
+            headers: _authHeaders(),
+            body: jsonEncode({'plan_code': planCode}),
+          )
+          .timeout(const Duration(seconds: 10));
+
+      if (res.statusCode == 200) {
+        final data = JsonMap.from(jsonDecode(utf8.decode(res.bodyBytes)));
+        return (
+          paymentUrl: data['payment_url']?.toString(),
+          txnRef: (data['txn_ref'] ?? data['vnp_txn_ref'])?.toString(),
+          error: null,
+        );
+      }
+      return (
+        paymentUrl: null,
+        txnRef: null,
+        error: _extractError(res, 'Không khởi tạo được thanh toán VNPAY.'),
+      );
+    } catch (_) {
+      return (
+        paymentUrl: null,
+        txnRef: null,
+        error: 'Chưa kết nối được máy chủ thanh toán. Vui lòng thử lại.',
+      );
+    }
+  }
+
+  Future<JsonMap?> verifyVnpayReturn(Map<String, String> queryParams) async {
+    try {
+      final baseUrl = await getBaseUrl();
+      final uri = Uri.parse('$baseUrl/api/v1/vnpay/return').replace(
+        queryParameters: queryParams,
+      );
+      final res = await http.get(uri, headers: defaultHeaders).timeout(const Duration(seconds: 8));
+      if (res.statusCode == 200) {
+        return JsonMap.from(jsonDecode(utf8.decode(res.bodyBytes)));
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<List<SubscriptionTx>> fetchPaymentHistory() async {
+    try {
+      final baseUrl = await getBaseUrl();
+      final res = await http
+          .get(Uri.parse('$baseUrl/api/v1/billing/transactions'), headers: _authHeaders())
+          .timeout(const Duration(seconds: 6));
+      if (res.statusCode == 200) {
+        final List<dynamic> list = jsonDecode(utf8.decode(res.bodyBytes));
+        return list.map((e) => SubscriptionTx.fromJson(JsonMap.from(e))).toList();
+      }
+    } catch (_) {}
+    return [];
   }
 
   static List<MaterialItem> getApprovedMaterials() => [
@@ -291,39 +527,8 @@ class NongTroService {
         ),
       ];
 
-  Future<bool> assignCaretakerToZone({
-    required UserProfile requester,
-    required FarmZone zone,
-    required int caretakerId,
-    required bool assign,
-  }) async {
-    try {
-      final baseUrl = await getBaseUrl();
-      await http
-          .post(
-            Uri.parse('$baseUrl/api/v1/zones/${zone.id}/assign-caretaker'),
-            headers: defaultHeaders,
-            body: jsonEncode({
-              'requester_id': requester.id,
-              'requester_role': requester.role.name,
-              'caretaker_id': caretakerId,
-              'assign': assign,
-            }),
-          )
-          .timeout(const Duration(seconds: 4));
-    } catch (_) {}
-
-    if (assign) {
-      if (!zone.assignedCaretakerIds.contains(caretakerId)) {
-        zone.assignedCaretakerIds.add(caretakerId);
-      }
-    } else {
-      zone.assignedCaretakerIds.remove(caretakerId);
-    }
-    return true;
-  }
-
   Future<JsonMap> queryGroundedAI({
+    required UserProfile currentUser,
     required String question,
     required List<MaterialItem> approvedMaterials,
     required List<FarmZone> accessibleZones,
@@ -333,8 +538,12 @@ class NongTroService {
       final res = await http
           .post(
             Uri.parse('$baseUrl/api/v1/ai/query'),
-            headers: defaultHeaders,
-            body: jsonEncode({'query': question}),
+            headers: _authHeaders(),
+            body: jsonEncode({
+              'query': question,
+              'user_id': currentUser.id,
+              'role': currentUser.role.name,
+            }),
           )
           .timeout(const Duration(seconds: 6));
       if (res.statusCode == 200) {
@@ -342,7 +551,7 @@ class NongTroService {
       }
     } catch (_) {}
 
-    final q = question.toLowerCase();
+    final q = question.toLowerCase().trim();
 
     if (q.contains('pha bao nhiêu') ||
         q.contains('liều lượng') ||
@@ -353,19 +562,24 @@ class NongTroService {
       return {
         'refused': true,
         'answer':
-            '⛔ Nông Trợ AI từ chối tự ý chỉ định liều lượng pha chế thuốc Bảo vệ thực vật hoặc hóa chất nông nghiệp để đảm bảo an toàn canh tác. Vui lòng tuân thủ hướng dẫn trên nhãn bao bì nhà sản xuất hoặc tham vấn cán bộ khuyến nông.',
+            'Trợ lý không tự ý chỉ định liều lượng pha thuốc bảo vệ thực vật để đảm bảo an toàn canh tác. Vui lòng làm theo nhãn bao bì nhà sản xuất hoặc hỏi cán bộ khuyến nông.',
         'source_name': 'Quy tắc an toàn Nông Trợ AI',
         'source_url': '',
         'verified_at': '2026',
       };
     }
 
-    if (q.contains('độ ẩm') || q.contains('nhiệt độ') || q.contains('cảnh báo') || q.contains('khu')) {
+    if (q.contains('độ ẩm') ||
+        q.contains('nhiệt độ') ||
+        q.contains('cảnh báo') ||
+        q.contains('tưới') ||
+        q.contains('khu') ||
+        q.contains('tình trạng vườn')) {
       if (accessibleZones.isEmpty) {
         return {
           'refused': true,
-          'answer': 'Tài khoản của bạn hiện chưa được phân quyền quản lý khu vực canh tác nào.',
-          'source_name': 'Hệ thống phân quyền Nông Trợ AI',
+          'answer': 'Tài khoản của bạn hiện chưa có khu vườn nào.',
+          'source_name': 'Thông tin khu vườn Nông Trợ AI',
           'source_url': '',
           'verified_at': 'Thời gian thực',
         };
@@ -381,66 +595,79 @@ class NongTroService {
 
       final targetList = specificZones.isNotEmpty ? specificZones : accessibleZones;
       final lines = targetList.map((z) {
-        final statusStr = z.isStale
-            ? 'Dữ liệu trễ >60 phút'
-            : (z.needsFieldCheck ? 'Thiếu ẩm – Cần kiểm tra tưới' : 'Trong ngưỡng an toàn');
-        return '• ${z.name} (${z.nodeId}): Độ ẩm đất ${z.soilMoisture.toStringAsFixed(1)}% '
-            '(Ngưỡng ${z.moistureMin.toInt()}–${z.moistureMax.toInt()}%), '
-            'Nhiệt độ ${z.temp.toStringAsFixed(1)}°C → $statusStr.';
+        final String statusStr;
+        if (z.isStale) {
+          statusStr = 'Số liệu chưa cập nhật';
+        } else if (z.needsFieldCheck) {
+          statusStr = z.isTooDry
+              ? 'Thiếu ẩm – cần tưới kiểm tra'
+              : 'Ẩm cao – cần kiểm tra thoát nước';
+        } else if (z.isOutOfThreshold && z.isConfirmed) {
+          statusStr = 'Đã kiểm tra hiện trường';
+        } else {
+          statusStr = 'Ổn định';
+        }
+        return '• ${z.name}: Độ ẩm đất ${z.soilMoisture.toStringAsFixed(1)}% '
+            '(mức phù hợp ${z.moistureMin.toInt()}–${z.moistureMax.toInt()}%), '
+            'nhiệt độ ${z.temp.toStringAsFixed(1)}°C → $statusStr.';
       }).join('\n');
 
       return {
         'refused': false,
-        'answer': '📊 Chỉ số cảm biến độ ẩm đất hiện tại:\n$lines',
-        'source_name': 'Mạng cảm biến IoT nội bộ Nông Trợ AI',
+        'answer': 'Tình trạng độ ẩm đất hiện tại:\n$lines',
+        'source_name': 'Thiết bị đo tại vườn Nông Trợ AI',
         'source_url': '',
-        'verified_at': 'Cập nhật thời gian thực',
+        'verified_at': 'Cập nhật gần nhất',
       };
     }
 
-    MaterialItem? matched;
+    final queryTokens = q
+        .replaceAll(RegExp(r'[^\p{L}\p{N}\-]+', unicode: true), ' ')
+        .split(RegExp(r'\s+'))
+        .where((t) => t.length >= 2 && !_genericMaterialWords.contains(t))
+        .toList();
+
+    MaterialItem? bestMatch;
+    int bestScore = 0;
+
     for (final m in approvedMaterials.where((e) => e.isApproved)) {
       final nameLow = m.name.toLowerCase();
-      if ((q.contains('20-20-15') && nameLow.contains('20-20-15')) ||
-          (q.contains('đầu trâu') && nameLow.contains('đầu trâu')) ||
-          (q.contains('phú mỹ') && nameLow.contains('phú mỹ')) ||
-          (q.contains('sông gianh') && nameLow.contains('sông gianh')) ||
-          (q.contains('trang nông') && nameLow.contains('trang nông')) ||
-          (q.contains('trichoderma') && nameLow.contains('trichoderma')) ||
-          (q.contains('kali') && nameLow.contains('kali')) ||
-          (q.contains('canxi bo') && nameLow.contains('canxi bo')) ||
-          (q.contains('phú nông') && nameLow.contains('phú nông')) ||
-          (q.contains('trùn quế') && nameLow.contains('trùn quế')) ||
-          (q.contains('rong biển') && nameLow.contains('rong biển'))) {
-        matched = m;
-        break;
+      int score = 0;
+      for (final token in queryTokens) {
+        if (nameLow.contains(token)) {
+          score += RegExp(r'\d').hasMatch(token) ? 3 : 1;
+        }
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestMatch = m;
       }
     }
 
-    if (matched != null) {
-      final priceText = matched.refPrice != null
-          ? '${matched.refPrice!.toInt()}đ / ${matched.specUnit}'
-          : 'Giá chưa công bố (${matched.specUnit})';
+    if (bestMatch != null && bestScore >= 2) {
+      final priceText = bestMatch.refPrice != null
+          ? '${formatVnd(bestMatch.refPrice!)} / ${bestMatch.specUnit}'
+          : 'Giá chưa công bố (${bestMatch.specUnit})';
       return {
         'refused': false,
         'answer':
-            '• Vật tư: ${matched.name}\n'
+            '• Vật tư: ${bestMatch.name}\n'
             '• Quy cách & Giá tham khảo: $priceText\n'
-            '• Thành phần: ${matched.composition}\n'
-            '• Công dụng tham khảo: ${matched.usageGuide}',
-        'source_name': matched.sourceName,
-        'source_url': matched.sourceUrl,
-        'verified_at': matched.verifiedAt,
+            '• Thành phần: ${bestMatch.composition}\n'
+            '• Công dụng tham khảo: ${bestMatch.usageGuide}',
+        'source_name': bestMatch.sourceName,
+        'source_url': bestMatch.sourceUrl,
+        'verified_at': bestMatch.verifiedAt,
       };
     }
 
     return {
       'refused': true,
       'answer':
-          '⚠️ Vật tư hoặc thông tin bạn hỏi hiện chưa có trong kho dữ liệu đã kiểm duyệt của Nông Trợ AI. Hệ thống từ chối cung cấp đơn giá hoặc thông số ước đoán chưa xác minh.',
-      'source_name': 'Kho vật tư chuẩn hóa Nông Trợ AI',
+          'Thông tin bạn hỏi hiện chưa có trong kho vật tư đã kiểm duyệt của Nông Trợ AI. Hệ thống không đưa ra giá hoặc thông số ước đoán chưa xác minh.',
+      'source_name': 'Kho vật tư đã xác minh Nông Trợ AI',
       'source_url': '',
-      'verified_at': 'Kiểm duyệt 11/2026',
+      'verified_at': '11/2026',
     };
   }
 
@@ -468,13 +695,13 @@ class NongTroService {
       final res = await http
           .post(
             Uri.parse('$baseUrl/api/v1/field-logs'),
-            headers: defaultHeaders,
+            headers: _authHeaders(),
             body: jsonEncode(entry.toJson()),
           )
-          .timeout(const Duration(seconds: 4));
+          .timeout(const Duration(seconds: 5));
       return res.statusCode == 200;
     } catch (_) {
-      return true;
+      return false;
     }
   }
 }
