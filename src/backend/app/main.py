@@ -1,7 +1,8 @@
-﻿import hashlib
+import hashlib
 import hmac
 import json
 import os
+from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 
@@ -9,16 +10,51 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy import text
 
 from app.database import Base, SessionLocal, engine
-from app.models import FarmZone, MaterialItemModel
+from app.models import FarmZone
+from app.routers.auth_billing import router as auth_billing_router
 from app.routers.marketplace import router as marketplace_router
 from app.routers.telemetry import router as telemetry_router
-from app.routers.auth_billing import router as auth_billing_router
+from app.services.supply_crawler import start_supply_scheduler
 
 Base.metadata.create_all(bind=engine)
 
-app = FastAPI(title="Nông Trợ AI API", version="2.2.0")
+
+def ensure_schema_migrations():
+    stmts = [
+        "ALTER TABLE user_accounts ADD COLUMN IF NOT EXISTS demo_mode BOOLEAN NOT NULL DEFAULT false",
+        "ALTER TABLE farm_zones ADD COLUMN IF NOT EXISTS source_type VARCHAR(20) NOT NULL DEFAULT 'none'",
+        "ALTER TABLE farm_zones ADD COLUMN IF NOT EXISTS battery_pct INTEGER",
+        "ALTER TABLE farm_zones ADD COLUMN IF NOT EXISTS device_token_hash VARCHAR(64)",
+        "ALTER TABLE farm_zones ADD COLUMN IF NOT EXISTS device_token_prefix VARCHAR(16)",
+        "ALTER TABLE farm_zones ADD COLUMN IF NOT EXISTS device_paired_at TIMESTAMP",
+        "ALTER TABLE farm_zones ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMP",
+        "ALTER TABLE farm_zones ADD COLUMN IF NOT EXISTS is_demo_zone BOOLEAN NOT NULL DEFAULT false",
+        "ALTER TABLE farm_zones ALTER COLUMN soil_moisture DROP NOT NULL",
+        "ALTER TABLE farm_zones ALTER COLUMN temperature DROP NOT NULL",
+        "ALTER TABLE telemetry_records ADD COLUMN IF NOT EXISTS source_type VARCHAR(20) NOT NULL DEFAULT 'simulator'",
+        "ALTER TABLE telemetry_records ADD COLUMN IF NOT EXISTS battery_pct INTEGER",
+        "ALTER TABLE telemetry_records ADD COLUMN IF NOT EXISTS note TEXT",
+        # Dữ liệu mẫu cũ có recorded_at nhưng chưa gắn phần cứng thật -> gắn nhãn simulator minh bạch
+        "UPDATE farm_zones SET source_type = 'simulator' WHERE source_type = 'none' AND recorded_at IS NOT NULL",
+    ]
+    with engine.begin() as conn:
+        for sql in stmts:
+            conn.execute(text(sql))
+
+
+ensure_schema_migrations()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    start_supply_scheduler(interval_hours=12)
+    yield
+
+
+app = FastAPI(title="Nông Trợ AI API", version="2.3.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -50,8 +86,10 @@ def seed_initial_agronomy_data():
                     node_id="NODE-01",
                     moisture_min=60.0,
                     moisture_max=80.0,
-                    soil_moisture=48.5,
-                    temperature=33.2,
+                    soil_moisture=0.0,
+                    temperature=0.0,
+                    recorded_at=None,
+                    source_type="none",
                     is_confirmed=False,
                     assigned_caretaker_ids=json.dumps([2]),
                 ),
@@ -63,9 +101,11 @@ def seed_initial_agronomy_data():
                     node_id="NODE-02",
                     moisture_min=60.0,
                     moisture_max=80.0,
-                    soil_moisture=67.0,
-                    temperature=29.8,
-                    is_confirmed=True,
+                    soil_moisture=0.0,
+                    temperature=0.0,
+                    recorded_at=None,
+                    source_type="none",
+                    is_confirmed=False,
                     assigned_caretaker_ids=json.dumps([]),
                 ),
                 FarmZone(
@@ -76,8 +116,10 @@ def seed_initial_agronomy_data():
                     node_id="NODE-HTX-03",
                     moisture_min=60.0,
                     moisture_max=80.0,
-                    soil_moisture=62.4,
-                    temperature=28.5,
+                    soil_moisture=0.0,
+                    temperature=0.0,
+                    recorded_at=None,
+                    source_type="none",
                     is_confirmed=False,
                     assigned_caretaker_ids=json.dumps([4]),
                 ),
@@ -89,51 +131,22 @@ def seed_initial_agronomy_data():
                     node_id="NODE-HTX-04",
                     moisture_min=60.0,
                     moisture_max=80.0,
-                    soil_moisture=71.0,
-                    temperature=27.6,
-                    is_confirmed=True,
+                    soil_moisture=0.0,
+                    temperature=0.0,
+                    recorded_at=None,
+                    source_type="none",
+                    is_confirmed=False,
                     assigned_caretaker_ids=json.dumps([2, 4]),
                 ),
             ]
             db.add_all(zones)
-
-        if db.query(MaterialItemModel).count() == 0:
-            materials = [
-                MaterialItemModel(
-                    name="Phân bón NPK Đầu Trâu 20-20-15+TE",
-                    category="Phân bón",
-                    spec_unit="Bao 25kg",
-                    ref_price=465000,
-                    composition="Đạm (N): 20%, Lân (P2O5): 20%, Kali (K2O): 15%, Trung vi lượng TE",
-                    usage_guide="Bón thúc giai đoạn cây trồng ra hoa và nuôi trái non.",
-                    source_name="Công ty CP Phân bón Bình Điền (Bảng giá niêm yết Q4/2026)",
-                    source_url="https://binhdien.com/san-pham/dau-trau-20-20-15-te",
-                    verified_at="15/11/2026",
-                    is_approved=True,
-                ),
-                MaterialItemModel(
-                    name="Phân bón NPK Phú Mỹ 16-16-8+13S",
-                    category="Phân bón",
-                    spec_unit="Bao 25kg",
-                    ref_price=410000,
-                    composition="Đạm (N): 16%, Lân (P2O5): 16%, Kali (K2O): 8%, Lưu huỳnh (S): 13%",
-                    usage_guide="Bón lót và bón thúc giai đoạn kiến thiết thân lá sau trồng 10–12 ngày.",
-                    source_name="Tổng Công ty Phân bón và Hóa chất Dầu khí (PVFCCo)",
-                    source_url="https://dpm.vn/san-pham/npk-phu-my-16-16-8",
-                    verified_at="18/11/2026",
-                    is_approved=True,
-                ),
-            ]
-            db.add_all(materials)
-
-        db.commit()
+            db.commit()
     finally:
         db.close()
 
 
 seed_initial_agronomy_data()
 
-# Gắn trực tiếp router giám sát IoT, RBAC, MinIO Field Logs, Nạp vật tư & AI
 app.include_router(telemetry_router, prefix="/api/v1")
 app.include_router(auth_billing_router, prefix="/api/v1")
 app.include_router(marketplace_router, prefix="/api/v1")

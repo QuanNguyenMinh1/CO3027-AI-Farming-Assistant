@@ -1,14 +1,15 @@
 import base64
 import binascii
+import hmac
 import io
 import json
 import os
 import re
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from minio import Minio
 from minio.error import S3Error
@@ -19,7 +20,7 @@ from sqlalchemy.orm import Session
 from app.database import SessionLocal
 from app.models import FarmZone, FieldLog, MaterialItemModel, TelemetryRecord, UserAccount
 from app.routers.auth_billing import get_current_user, user_can_access_zone
-from app.security import verify_api_key
+from app.security import API_KEY, generate_device_token, verify_api_key, verify_device_token_digest
 
 router = APIRouter()
 
@@ -49,7 +50,23 @@ class TelemetryPayload(BaseModel):
     node_id: str = "NODE-01"
     soil_moisture: float
     temp: float
+    battery_pct: Optional[int] = None
+    source_type: Optional[str] = None  # iot_device | simulator
     recorded_at: Optional[str] = None
+
+
+class ManualReadingPayload(BaseModel):
+    soil_moisture: float
+    temp: Optional[float] = None
+    note: str = ""
+
+
+class DeviceTokenPayload(BaseModel):
+    node_id: Optional[str] = None
+
+
+class DemoModePayload(BaseModel):
+    enabled: bool
 
 
 class CaretakerAssignPayload(BaseModel):
@@ -98,6 +115,15 @@ def _parse_json_list(raw: Optional[str]) -> list:
         return []
 
 
+def _source_label_vi(source_type: Optional[str]) -> str:
+    return {
+        "iot_device": "Cảm biến thật",
+        "simulator": "Dữ liệu mô phỏng",
+        "manual_input": "Nhập tay",
+        "none": "Chưa gắn cảm biến",
+    }.get(source_type or "none", "Chưa gắn cảm biến")
+
+
 def upload_base64_field_image(data_url: str, zone_id: int) -> str:
     if not minio_client.bucket_exists(FIELD_LOG_BUCKET):
         minio_client.make_bucket(FIELD_LOG_BUCKET)
@@ -144,47 +170,342 @@ def get_db():
 
 
 def _zone_status_text(zone: FarmZone) -> str:
-    if zone.recorded_at is None:
-        return "Chưa có dữ liệu cảm biến"
+    src = zone.source_type or "none"
+    if src == "none" or zone.recorded_at is None:
+        return "Chưa gắn cảm biến"
     delay_minutes = max(0, int((datetime.utcnow() - zone.recorded_at).total_seconds() // 60))
-    if delay_minutes > 60:
-        return "Số liệu chưa cập nhật"
-    if zone.soil_moisture < zone.moisture_min and not zone.is_confirmed:
+    stale_limit = 1440 if src == "manual_input" else 60
+    if delay_minutes > stale_limit:
+        return "Số liệu nhập tay đã cũ (>24h)" if src == "manual_input" else "Mất tín hiệu / số liệu cũ"
+    moisture = zone.soil_moisture
+    if moisture is None:
+        return "Chưa có số liệu độ ẩm"
+    if moisture < zone.moisture_min and not zone.is_confirmed:
         return "Thiếu ẩm – cần tưới kiểm tra"
-    if zone.soil_moisture > zone.moisture_max and not zone.is_confirmed:
+    if moisture > zone.moisture_max and not zone.is_confirmed:
         return "Ẩm cao – cần kiểm tra thoát nước"
-    if (zone.soil_moisture < zone.moisture_min or zone.soil_moisture > zone.moisture_max) and zone.is_confirmed:
+    if (moisture < zone.moisture_min or moisture > zone.moisture_max) and zone.is_confirmed:
         return "Đã kiểm tra hiện trường"
     return "Ổn định"
+
+
+def _parse_iso_utc_naive(raw: Optional[str]) -> datetime:
+    if not raw:
+        return datetime.utcnow()
+    try:
+        parsed = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+        if parsed.tzinfo is not None:
+            parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+        return parsed
+    except ValueError:
+        return datetime.utcnow()
 
 
 @router.post("/telemetry", tags=["Telemetry"])
 def receive_telemetry(
     data: TelemetryPayload,
     db: Session = Depends(get_db),
-    _: str = Depends(verify_api_key),
+    x_api_key: Optional[str] = Header(default=None),
+    x_device_token: Optional[str] = Header(default=None),
 ):
     zone = db.query(FarmZone).filter(FarmZone.id == data.zone_id).first()
     if not zone:
         raise HTTPException(status_code=404, detail="Không tìm thấy khu vườn.")
 
+    # Xác thực ưu tiên X-Device-Token theo từng thiết bị; tương thích ngược với X-API-Key
+    if x_device_token:
+        if not zone.device_token_hash or not verify_device_token_digest(
+            x_device_token.strip(), zone.device_token_hash
+        ):
+            raise HTTPException(status_code=401, detail="Device token không hợp lệ hoặc đã bị thu hồi.")
+        if data.node_id.strip() != zone.node_id.strip():
+            raise HTTPException(
+                status_code=403,
+                detail=f"Mã thiết bị ({data.node_id}) không khớp với khu vườn ({zone.node_id}).",
+            )
+        auth_mode = "device_token"
+    elif x_api_key:
+        if not hmac.compare_digest(x_api_key, API_KEY):
+            raise HTTPException(status_code=401, detail="Invalid API Key")
+        auth_mode = "api_key"
+    else:
+        raise HTTPException(
+            status_code=401,
+            detail="Thiếu header xác thực X-Device-Token hoặc X-API-Key.",
+        )
+
+    if not (0.0 <= data.soil_moisture <= 100.0):
+        raise HTTPException(status_code=400, detail="Độ ẩm đất phải nằm trong khoảng 0–100%.")
+    if not (-20.0 <= data.temp <= 80.0):
+        raise HTTPException(status_code=400, detail="Nhiệt độ không hợp lệ (-20 đến 80°C).")
+    if data.battery_pct is not None and not (0 <= data.battery_pct <= 100):
+        raise HTTPException(status_code=400, detail="Mức pin phải nằm trong khoảng 0–100%.")
+
+    raw_src = (data.source_type or "").strip().lower()
+    if raw_src in ("iot_device", "simulator"):
+        source_type = raw_src
+    elif raw_src == "":
+        source_type = "iot_device" if auth_mode == "device_token" else "simulator"
+    else:
+        raise HTTPException(
+            status_code=400,
+            detail="source_type phải là 'iot_device' hoặc 'simulator'.",
+        )
+
+    recorded_dt = _parse_iso_utc_naive(data.recorded_at)
+    now_dt = datetime.utcnow()
+
     record = TelemetryRecord(
-        zone_id=data.zone_id,
-        node_id=data.node_id,
-        soil_moisture=data.soil_moisture,
-        temperature=data.temp,
+        zone_id=zone.id,
+        node_id=data.node_id.strip(),
+        soil_moisture=round(data.soil_moisture, 1),
+        temperature=round(data.temp, 1),
+        source_type=source_type,
+        battery_pct=data.battery_pct,
+        recorded_at=recorded_dt,
     )
     db.add(record)
 
-    zone.soil_moisture = data.soil_moisture
-    zone.temperature = data.temp
-    zone.recorded_at = datetime.utcnow()
-    if data.soil_moisture < zone.moisture_min or data.soil_moisture > zone.moisture_max:
+    zone.soil_moisture = round(data.soil_moisture, 1)
+    zone.temperature = round(data.temp, 1)
+    zone.source_type = source_type
+    zone.recorded_at = recorded_dt
+    zone.last_seen_at = now_dt
+    if data.battery_pct is not None:
+        zone.battery_pct = data.battery_pct
+    if zone.soil_moisture < zone.moisture_min or zone.soil_moisture > zone.moisture_max:
         zone.is_confirmed = False
 
     db.commit()
     db.refresh(record)
-    return {"status": "success", "telemetry_id": record.id}
+    return {
+        "status": "success",
+        "telemetry_id": record.id,
+        "zone_id": zone.id,
+        "node_id": record.node_id,
+        "source_type": source_type,
+        "recorded_at": recorded_dt.isoformat() + "Z",
+    }
+
+
+@router.post("/zones/demo-mode", tags=["Zones & RBAC"])
+def toggle_demo_mode(
+    req: DemoModePayload,
+    current_user: UserAccount = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if current_user.role not in ("farmer", "coopManager"):
+        raise HTTPException(
+            status_code=403,
+            detail="Chỉ Chủ hộ hoặc Quản lý HTX mới có thể bật/tắt dữ liệu mẫu.",
+        )
+
+    current_user.demo_mode = bool(req.enabled)
+    owned_zones = (
+        db.query(FarmZone)
+        .filter(FarmZone.owner_id == current_user.id)
+        .order_by(FarmZone.id.asc())
+        .all()
+    )
+    now_dt = datetime.utcnow()
+    sample_presets = [
+        (48.5, 33.2, 86),
+        (67.5, 29.4, 92),
+        (73.0, 28.1, 78),
+        (83.5, 26.8, 64),
+    ]
+    affected_ids: List[int] = []
+
+    if req.enabled:
+        for idx, zone in enumerate(owned_zones):
+            # Không ghi đè dữ liệu cảm biến thật hoặc số liệu nhập tay
+            if (zone.source_type or "none") not in ("none", "simulator"):
+                continue
+            moisture, temp, bat = sample_presets[idx % len(sample_presets)]
+            zone.soil_moisture = moisture
+            zone.temperature = temp
+            zone.battery_pct = bat
+            zone.source_type = "simulator"
+            zone.recorded_at = now_dt
+            zone.last_seen_at = now_dt
+            zone.is_confirmed = zone.moisture_min <= moisture <= zone.moisture_max
+            db.add(
+                TelemetryRecord(
+                    zone_id=zone.id,
+                    node_id=zone.node_id,
+                    soil_moisture=moisture,
+                    temperature=temp,
+                    source_type="simulator",
+                    battery_pct=bat,
+                    note="Khởi tạo dữ liệu mô phỏng (Demo Mode)",
+                    recorded_at=now_dt,
+                )
+            )
+            affected_ids.append(zone.id)
+    else:
+        for zone in owned_zones:
+            if (zone.source_type or "none") == "simulator":
+                zone.soil_moisture = 0.0
+                zone.temperature = 0.0
+                zone.battery_pct = None
+                zone.source_type = "none"
+                zone.recorded_at = None
+                zone.last_seen_at = None
+                zone.is_confirmed = False
+                affected_ids.append(zone.id)
+
+    db.commit()
+    return {
+        "status": "success",
+        "demo_mode": bool(current_user.demo_mode),
+        "affected_zone_ids": affected_ids,
+    }
+
+
+@router.get("/zones/{zone_id}/telemetry", tags=["Telemetry"])
+def list_zone_telemetry(
+    zone_id: int,
+    limit: int = Query(default=30, ge=1, le=200),
+    current_user: UserAccount = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    zone = db.query(FarmZone).filter(FarmZone.id == zone_id).first()
+    if not zone:
+        raise HTTPException(status_code=404, detail="Không tìm thấy khu vườn.")
+    if not user_can_access_zone(zone, current_user):
+        raise HTTPException(status_code=403, detail="Bạn chưa được giao phụ trách khu vườn này.")
+
+    rows = (
+        db.query(TelemetryRecord)
+        .filter(TelemetryRecord.zone_id == zone.id)
+        .order_by(TelemetryRecord.recorded_at.desc(), TelemetryRecord.id.desc())
+        .limit(limit)
+        .all()
+    )
+    return [
+        {
+            "id": r.id,
+            "zone_id": r.zone_id,
+            "node_id": r.node_id,
+            "soil_moisture": r.soil_moisture,
+            "temperature": r.temperature,
+            "source_type": r.source_type or "simulator",
+            "source_label": _source_label_vi(r.source_type),
+            "battery_pct": r.battery_pct,
+            "note": r.note or "",
+            "recorded_at": (r.recorded_at.isoformat() + "Z") if r.recorded_at else None,
+        }
+        for r in rows
+    ]
+
+
+@router.post("/zones/{zone_id}/manual-reading", tags=["Telemetry"])
+def record_manual_reading(
+    zone_id: int,
+    payload: ManualReadingPayload,
+    current_user: UserAccount = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    zone = db.query(FarmZone).filter(FarmZone.id == zone_id).first()
+    if not zone:
+        raise HTTPException(status_code=404, detail="Không tìm thấy khu vườn.")
+    if not user_can_access_zone(zone, current_user):
+        raise HTTPException(status_code=403, detail="Bạn chưa được giao phụ trách khu vườn này.")
+
+    if not (0.0 <= payload.soil_moisture <= 100.0):
+        raise HTTPException(status_code=400, detail="Độ ẩm đất nhập tay phải từ 0 đến 100%.")
+    if payload.temp is not None and not (-20.0 <= payload.temp <= 80.0):
+        raise HTTPException(status_code=400, detail="Nhiệt độ nhập tay phải từ -20 đến 80°C.")
+
+    now_dt = datetime.utcnow()
+    temp_val = round(payload.temp, 1) if payload.temp is not None else round(zone.temperature or 0.0, 1)
+    moisture_val = round(payload.soil_moisture, 1)
+
+    record = TelemetryRecord(
+        zone_id=zone.id,
+        node_id="MANUAL",
+        soil_moisture=moisture_val,
+        temperature=temp_val,
+        source_type="manual_input",
+        battery_pct=None,
+        note=(payload.note.strip() or f"Nhập tay bởi {current_user.full_name}"),
+        recorded_at=now_dt,
+    )
+    db.add(record)
+
+    zone.soil_moisture = moisture_val
+    zone.temperature = temp_val
+    zone.source_type = "manual_input"
+    zone.battery_pct = None
+    zone.recorded_at = now_dt
+    zone.last_seen_at = now_dt
+    zone.is_confirmed = False if (moisture_val < zone.moisture_min or moisture_val > zone.moisture_max) else True
+
+    db.commit()
+    db.refresh(record)
+    return {
+        "status": "success",
+        "telemetry_id": record.id,
+        "zone_id": zone.id,
+        "source_type": "manual_input",
+        "soil_moisture": moisture_val,
+        "temperature": temp_val,
+        "recorded_at": now_dt.isoformat() + "Z",
+    }
+
+
+@router.post("/zones/{zone_id}/device-token", tags=["Zones & RBAC"])
+def pair_device_token(
+    zone_id: int,
+    payload: DeviceTokenPayload,
+    current_user: UserAccount = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    zone = db.query(FarmZone).filter(FarmZone.id == zone_id).first()
+    if not zone:
+        raise HTTPException(status_code=404, detail="Không tìm thấy khu vườn.")
+    if zone.owner_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Chỉ chủ sở hữu khu vườn mới được ghép nối thiết bị.")
+
+    if payload.node_id and payload.node_id.strip():
+        zone.node_id = payload.node_id.strip()[:50]
+
+    raw_token, token_hash, token_prefix = generate_device_token()
+    now_dt = datetime.utcnow()
+    zone.device_token_hash = token_hash
+    zone.device_token_prefix = token_prefix
+    zone.device_paired_at = now_dt
+    db.commit()
+
+    return {
+        "status": "success",
+        "zone_id": zone.id,
+        "node_id": zone.node_id,
+        "device_token": raw_token,
+        "device_token_prefix": token_prefix,
+        "device_paired_at": now_dt.isoformat() + "Z",
+        "ingest_endpoint": "/api/v1/telemetry",
+        "note": "Lưu lại token ngay bây giờ — hệ thống chỉ hiển thị 1 lần để nạp vào ESP32/Wokwi.",
+    }
+
+
+@router.delete("/zones/{zone_id}/device-token", tags=["Zones & RBAC"])
+def unpair_device_token(
+    zone_id: int,
+    current_user: UserAccount = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    zone = db.query(FarmZone).filter(FarmZone.id == zone_id).first()
+    if not zone:
+        raise HTTPException(status_code=404, detail="Không tìm thấy khu vườn.")
+    if zone.owner_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Chỉ chủ sở hữu khu vườn mới được hủy ghép nối thiết bị.")
+
+    zone.device_token_hash = None
+    zone.device_token_prefix = None
+    zone.device_paired_at = None
+    db.commit()
+    return {"status": "success", "zone_id": zone.id, "is_device_paired": False}
 
 
 @router.get("/zones/{zone_id}/status", tags=["Zones & RBAC"])
@@ -196,12 +517,8 @@ def get_zone_status(
     zone = db.query(FarmZone).filter(FarmZone.id == zone_id).first()
     if not zone:
         raise HTTPException(status_code=404, detail="Không tìm thấy khu vườn.")
-
     if not user_can_access_zone(zone, current_user):
-        raise HTTPException(
-            status_code=403,
-            detail="Bạn chưa được giao phụ trách khu vườn này.",
-        )
+        raise HTTPException(status_code=403, detail="Bạn chưa được giao phụ trách khu vườn này.")
 
     delay_minutes = None
     recorded_iso = None
@@ -220,8 +537,16 @@ def get_zone_status(
         "moisture_min": zone.moisture_min,
         "moisture_max": zone.moisture_max,
         "recorded_at": recorded_iso,
+        "last_seen_at": (zone.last_seen_at.isoformat() + "Z") if zone.last_seen_at else None,
         "delay_minutes": delay_minutes,
         "is_confirmed": zone.is_confirmed,
+        "source_type": zone.source_type or "none",
+        "source_label": _source_label_vi(zone.source_type),
+        "battery_pct": zone.battery_pct,
+        "is_device_paired": bool(zone.device_token_hash),
+        "device_token_prefix": zone.device_token_prefix,
+        "device_paired_at": (zone.device_paired_at.isoformat() + "Z") if zone.device_paired_at else None,
+        "status_text": _zone_status_text(zone),
         "assigned_caretaker_ids": _parse_json_list(zone.assigned_caretaker_ids),
     }
 
@@ -236,7 +561,6 @@ def assign_caretaker(
     zone = db.query(FarmZone).filter(FarmZone.id == zone_id).first()
     if not zone:
         raise HTTPException(status_code=404, detail="Không tìm thấy khu vườn.")
-
     if zone.owner_id != current_user.id:
         raise HTTPException(
             status_code=403,
@@ -419,8 +743,8 @@ def query_grounded_ai(
             "verified_at": "2026",
         }
 
-    if any(k in q for k in ["độ ẩm", "nhiệt độ", "cảnh báo", "tưới", "khu", "tình trạng vườn"]):
-        zones = db.query(FarmZone).all()
+    if any(k in q for k in ["độ ẩm", "nhiệt độ", "cảnh báo", "tưới", "khu", "tình trạng vườn", "cảm biến", "pin"]):
+        zones = db.query(FarmZone).order_by(FarmZone.id.asc()).all()
         accessible = [z for z in zones if user_can_access_zone(z, current_user)]
         if accessible:
             specific = [
@@ -429,17 +753,20 @@ def query_grounded_ai(
             targets = specific if specific else accessible
             lines = []
             for z in targets:
-                if z.recorded_at is None:
-                    lines.append(f"• {z.name}: Chưa có dữ liệu cảm biến.")
+                src = z.source_type or "none"
+                if src == "none" or z.recorded_at is None:
+                    lines.append(f"• {z.name}: Chưa gắn cảm biến (chưa có số liệu đo).")
                 else:
+                    bat_str = f", pin {z.battery_pct}%" if z.battery_pct is not None else ""
                     lines.append(
-                        f"• {z.name}: Độ ẩm đất {z.soil_moisture:.1f}% (mức phù hợp {int(z.moisture_min)}–{int(z.moisture_max)}%), "
-                        f"nhiệt độ {z.temperature:.1f}°C → {_zone_status_text(z)}"
+                        f"• {z.name} [{_source_label_vi(src)}]: Độ ẩm đất {z.soil_moisture:.1f}% "
+                        f"(mức phù hợp {int(z.moisture_min)}–{int(z.moisture_max)}%), "
+                        f"nhiệt độ {z.temperature:.1f}°C{bat_str} → {_zone_status_text(z)}"
                     )
             return {
                 "refused": False,
-                "answer": "Tình trạng độ ẩm đất hiện tại:\n" + "\n".join(lines),
-                "source_name": "Thiết bị đo tại vườn Nông Trợ AI",
+                "answer": "Tình trạng các khu vườn hiện tại:\n" + "\n".join(lines),
+                "source_name": "Dữ liệu khu vườn Nông Trợ AI (ghi rõ từng nguồn đo)",
                 "source_url": "",
                 "verified_at": "Cập nhật gần nhất",
             }
@@ -496,5 +823,5 @@ def query_grounded_ai(
         ),
         "source_name": "Kho vật tư đã xác minh Nông Trợ AI",
         "source_url": "",
-        "verified_at": "11/2026",
+        "verified_at": "12/2026",
     }
