@@ -12,7 +12,7 @@ class TelemetryCreate(BaseModel):
 
 class CaretakerAssignRequest(BaseModel):
     requester_id: int
-    requester_role: str  # "farmer" | "coopManager"
+    requester_role: str  # "farmer" | "coopManager" | "coop_manager"
     caretaker_id: int
     assign: bool = True
 
@@ -44,3 +44,4 @@ class MaterialImportItem(BaseModel):
 class AIQueryRequest(BaseModel):
     query: str
     user_id: int = 1
+    role: str = ""

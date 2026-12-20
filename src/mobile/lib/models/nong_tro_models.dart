@@ -7,10 +7,20 @@ enum UserRole {
   coopManager,
 }
 
+UserRole _parseUserRole(dynamic raw) {
+  final value = (raw ?? '').toString().trim().toLowerCase();
+  if (value == 'caretaker') return UserRole.caretaker;
+  if (value == 'coopmanager' || value == 'coop_manager') {
+    return UserRole.coopManager;
+  }
+  return UserRole.farmer;
+}
+
 class UserProfile {
   final int id;
   final String username;
   final String fullName;
+  final String phone;
   final UserRole role;
   String planType;
   DateTime trialEndAt;
@@ -19,6 +29,7 @@ class UserProfile {
     required this.id,
     required this.username,
     required this.fullName,
+    this.phone = '',
     required this.role,
     required this.planType,
     required this.trialEndAt,
@@ -27,11 +38,22 @@ class UserProfile {
   String get roleLabel {
     switch (role) {
       case UserRole.farmer:
-        return 'Chủ nông hộ (B2C)';
+        return 'Chủ nông hộ';
       case UserRole.caretaker:
-        return 'Người chăm sóc (Caretaker)';
+        return 'Nhân công chăm sóc';
       case UserRole.coopManager:
-        return 'Quản lý HTX (B2B)';
+        return 'Quản lý Hợp tác xã';
+    }
+  }
+
+  String shortRoleLabel(bool isMobile) {
+    switch (role) {
+      case UserRole.farmer:
+        return 'Chủ hộ';
+      case UserRole.caretaker:
+        return isMobile ? 'Nhân công' : 'Chăm sóc';
+      case UserRole.coopManager:
+        return isMobile ? 'HTX' : 'Quản lý HTX';
     }
   }
 
@@ -47,10 +69,32 @@ class UserProfile {
       case 'PROMO_79K':
         return 'Gói Ưu đãi Nông hộ (79.000đ/tháng • Tối đa 2 khu)';
       case 'COOP_499K':
-        return 'Gói Tổ chức / HTX (499.000đ/tháng • Tối đa 6 khu)';
+        return 'Gói Hợp tác xã (499.000đ/tháng • Tối đa 6 khu)';
       default:
         return 'Gói Dùng thử 14 ngày (0đ)';
     }
+  }
+
+  factory UserProfile.fromJson(JsonMap json) {
+    final rawId = json['id'];
+    final rawEnd = (json['plan_end_at'] ??
+          json['planEndAt'] ??
+          json['trial_end_at'] ??
+          json['trialEndAt'])
+      ?.toString() ??
+      '';
+
+
+    return UserProfile(
+      id: rawId is int ? rawId : (int.tryParse(rawId?.toString() ?? '') ?? 0),
+      username: json['username']?.toString() ?? '',
+      fullName: (json['full_name'] ?? json['fullName'] ?? '').toString(),
+      phone: json['phone']?.toString() ?? '',
+      role: _parseUserRole(json['role']),
+      planType: (json['plan_type'] ?? json['planType'] ?? 'TRIAL_14D').toString(),
+      trialEndAt: DateTime.tryParse(rawEnd)?.toLocal() ??
+        DateTime.now().add(const Duration(days: 14)),
+    );
   }
 }
 
@@ -85,8 +129,29 @@ class FarmZone {
 
   int get delayMinutes => DateTime.now().difference(recordedAt).inMinutes;
   bool get isStale => delayMinutes > 60;
-  bool get isOutOfThreshold => soilMoisture < moistureMin || soilMoisture > moistureMax;
+  bool get isTooDry => soilMoisture < moistureMin;
+  bool get isTooWet => soilMoisture > moistureMax;
+  bool get isOutOfThreshold => isTooDry || isTooWet;
   bool get needsFieldCheck => isOutOfThreshold && !isConfirmed;
+
+  String get statusLabel {
+    if (isStale) return 'Số liệu chưa cập nhật';
+    if (needsFieldCheck) {
+      return isTooDry ? 'Cần tưới kiểm tra' : 'Ẩm cao – cần kiểm tra';
+    }
+    if (isOutOfThreshold && isConfirmed) return 'Đã kiểm tra';
+    return 'Ổn định';
+  }
+
+  String get lastUpdatedLabel {
+    final mins = delayMinutes < 0 ? 0 : delayMinutes;
+    if (mins < 1) return 'Vừa cập nhật';
+    if (mins < 60) return '$mins phút trước';
+    final hours = mins ~/ 60;
+    final rem = mins % 60;
+    if (rem == 0) return '$hours giờ trước';
+    return '$hours giờ $rem phút trước';
+  }
 
   bool canAccess(UserProfile user) {
     if (user.role == UserRole.coopManager) return true;
@@ -97,23 +162,32 @@ class FarmZone {
   factory FarmZone.fromJson(JsonMap json) {
     final rawCaretakers = json['assigned_caretaker_ids'];
     final List<int> parsedCaretakers = rawCaretakers is List
-        ? rawCaretakers.map((e) => int.tryParse(e.toString()) ?? 0).where((e) => e > 0).toList()
+        ? rawCaretakers
+            .map((e) => int.tryParse(e.toString()) ?? 0)
+            .where((e) => e > 0)
+            .toList()
         : [];
 
+    final tempVal = json['temp'] ?? json['temperature'];
+    final rawId = json['id'];
+    final rawOwnerId = json['owner_id'];
+
     return FarmZone(
-      id: json['id'] ?? 0,
-      ownerId: json['owner_id'] ?? 1,
-      name: json['name'] ?? 'Khu canh tác',
-      cropType: json['crop_type'] ?? 'Canh tác tổng hợp VietGAP',
-      nodeId: json['node_id'] ?? 'NODE-01',
+      id: rawId is int ? rawId : (int.tryParse(rawId?.toString() ?? '') ?? 0),
+      ownerId: rawOwnerId is int
+          ? rawOwnerId
+          : (int.tryParse(rawOwnerId?.toString() ?? '') ?? 1),
+      name: json['name']?.toString() ?? 'Khu vườn',
+      cropType: json['crop_type']?.toString() ?? 'Canh tác tổng hợp VietGAP',
+      nodeId: json['node_id']?.toString() ?? 'NODE-01',
       moistureMin: (json['moisture_min'] as num?)?.toDouble() ?? 60.0,
       moistureMax: (json['moisture_max'] as num?)?.toDouble() ?? 80.0,
       soilMoisture: (json['soil_moisture'] as num?)?.toDouble() ?? 65.0,
-      temp: (json['temp'] as num?)?.toDouble() ?? 29.5,
+      temp: (tempVal as num?)?.toDouble() ?? 29.5,
       recordedAt: json['recorded_at'] != null
           ? (DateTime.tryParse(json['recorded_at'].toString()) ?? DateTime.now())
           : DateTime.now(),
-      isConfirmed: json['is_confirmed'] ?? false,
+      isConfirmed: json['is_confirmed'] == true,
       assignedCaretakerIds: parsedCaretakers,
     );
   }
@@ -123,6 +197,7 @@ class FieldLogEntry {
   final String id;
   final int zoneId;
   final String zoneName;
+  final int authorId;
   final String authorName;
   final String note;
   final StringList imageDataUrls;
@@ -134,6 +209,7 @@ class FieldLogEntry {
     required this.id,
     required this.zoneId,
     required this.zoneName,
+    this.authorId = 1,
     required this.authorName,
     required this.note,
     StringList? imageDataUrls,
@@ -146,6 +222,7 @@ class FieldLogEntry {
         'id': id,
         'zone_id': zoneId,
         'zone_name': zoneName,
+        'author_id': authorId,
         'author_name': authorName,
         'note': note,
         'image_data_urls': imageDataUrls,
@@ -158,20 +235,29 @@ class FieldLogEntry {
     StringList imgs = [];
     if (json['image_data_urls'] is List) {
       imgs = (json['image_data_urls'] as List).map((e) => e.toString()).toList();
-    } else if (json['image_data_url'] != null && json['image_data_url'].toString().isNotEmpty) {
+    } else if (json['image_urls'] is List) {
+      imgs = (json['image_urls'] as List).map((e) => e.toString()).toList();
+    } else if (json['image_data_url'] != null &&
+        json['image_data_url'].toString().isNotEmpty) {
       imgs = [json['image_data_url'].toString()];
     }
 
+    final rawZoneId = json['zone_id'];
     return FieldLogEntry(
-      id: json['id']?.toString() ?? DateTime.now().millisecondsSinceEpoch.toString(),
-      zoneId: json['zone_id'] ?? 1,
-      zoneName: json['zone_name'] ?? 'Khu A',
-      authorName: json['author_name'] ?? 'Người chăm sóc',
-      note: json['note'] ?? '',
+      id: json['id']?.toString() ??
+          DateTime.now().millisecondsSinceEpoch.toString(),
+      zoneId: rawZoneId is int
+          ? rawZoneId
+          : (int.tryParse(rawZoneId?.toString() ?? '') ?? 1),
+      zoneName: json['zone_name']?.toString() ?? 'Khu A',
+      authorId: int.tryParse(json['author_id']?.toString() ?? '') ?? 1,
+      authorName: json['author_name']?.toString() ?? 'Nhân công chăm sóc',
+      note: json['note']?.toString() ?? '',
       imageDataUrls: imgs,
       isConfirmed: json['is_confirmed'] ?? true,
-      createdAt: DateTime.tryParse(json['created_at']?.toString() ?? '') ?? DateTime.now(),
-      isPendingSync: json['is_pending_sync'] ?? false,
+      createdAt: DateTime.tryParse(json['created_at']?.toString() ?? '') ??
+          DateTime.now(),
+      isPendingSync: json['is_pending_sync'] == true,
     );
   }
 }
@@ -205,6 +291,7 @@ class MaterialItem {
 }
 
 class SubscriptionTx {
+  final int userId;
   final String vnpTxnRef;
   final String planCode;
   final String planName;
@@ -214,6 +301,7 @@ class SubscriptionTx {
   final DateTime createdAt;
 
   SubscriptionTx({
+    this.userId = 1,
     required this.vnpTxnRef,
     required this.planCode,
     required this.planName,
@@ -221,5 +309,59 @@ class SubscriptionTx {
     required this.status,
     required this.isSettled,
     required this.createdAt,
+  });
+
+  String get statusLabel {
+    switch (status.toUpperCase()) {
+      case 'PAID':
+        return 'Thành công';
+      case 'CANCELLED':
+        return 'Đã hủy';
+      case 'FAILED':
+        return 'Thất bại';
+      default:
+        return 'Đang xác nhận';
+    }
+  }
+
+  String get settledLabel => isSettled ? 'Đã kích hoạt gói' : 'Chờ xác nhận';
+
+  factory SubscriptionTx.fromJson(JsonMap json) {
+    final rawUserId = json['user_id'] ?? json['userId'];
+    final rawAmount = json['amount_vnd'] ?? json['amountVnd'];
+    final rawCreated = (json['created_at'] ?? json['createdAt'])?.toString() ?? '';
+
+    return SubscriptionTx(
+      userId: rawUserId is int
+          ? rawUserId
+          : (int.tryParse(rawUserId?.toString() ?? '') ?? 1),
+      // vnpTxnRef: (json['vnp_txn_ref'] ?? json['vnpTxnRef'] ?? '').toString(),
+      vnpTxnRef: (json['txn_ref'] ?? json['vnp_txn_ref'] ?? json['vnpTxnRef'] ?? '').toString(),
+      planCode: (json['plan_code'] ?? json['planCode'] ?? '').toString(),
+      planName: (json['plan_name'] ?? json['planName'] ?? '').toString(),
+      amountVnd: rawAmount is num
+          ? rawAmount.round()
+          : (int.tryParse(rawAmount?.toString() ?? '') ?? 0),
+      status: (json['status'] ?? 'PENDING').toString(),
+      isSettled: json['is_settled'] == true || json['isSettled'] == true,
+      // createdAt: DateTime.tryParse(rawCreated) ?? DateTime.now(),
+      createdAt: DateTime.tryParse(rawCreated)?.toLocal() ?? DateTime.now(),
+    );
+  }
+}
+
+class AppNotification {
+  final String title;
+  final String subtitle;
+  final bool isWarning;
+  final int? targetTabIndex;
+  final FarmZone? zone;
+
+  const AppNotification({
+    required this.title,
+    required this.subtitle,
+    this.isWarning = false,
+    this.targetTabIndex,
+    this.zone,
   });
 }
