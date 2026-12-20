@@ -13,6 +13,9 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from sqlalchemy import or_
+from app.services.supply_crawler import sync_supplies_to_db
+
 from app.database import SessionLocal
 from app.models import (
     AuthSession,
@@ -22,6 +25,7 @@ from app.models import (
     SubscriptionTransaction,
     UserAccount,
 )
+
 
 router = APIRouter()
 
@@ -173,7 +177,45 @@ def _serialize_user(user: UserAccount) -> dict:
         "plan_type": user.plan_type,
         "plan_end_at": _to_utc_iso(user.plan_end_at),
         "max_zones": _user_max_zones(user),
+        "demo_mode": bool(getattr(user, "demo_mode", False)),
     }
+
+
+def _source_label_vi(source_type: Optional[str]) -> str:
+    return {
+        "iot_device": "Cảm biến thật",
+        "simulator": "Dữ liệu mô phỏng",
+        "manual_input": "Nhập tay",
+        "none": "Chưa gắn cảm biến",
+    }.get(source_type or "none", "Chưa gắn cảm biến")
+
+
+def _zone_status_text_local(zone: FarmZone) -> str:
+    src = zone.source_type or "none"
+    if src == "none" or zone.recorded_at is None:
+        return "Chưa gắn cảm biến"
+    delay_minutes = max(
+        0, int((datetime.utcnow() - zone.recorded_at).total_seconds() // 60)
+    )
+    stale_limit = 1440 if src == "manual_input" else 60
+    if delay_minutes > stale_limit:
+        return (
+            "Số liệu nhập tay đã cũ (>24h)"
+            if src == "manual_input"
+            else "Mất tín hiệu / số liệu cũ"
+        )
+    if zone.soil_moisture is None:
+        return "Chưa có số liệu độ ẩm"
+    if zone.soil_moisture < zone.moisture_min and not zone.is_confirmed:
+        return "Thiếu ẩm – cần tưới kiểm tra"
+    if zone.soil_moisture > zone.moisture_max and not zone.is_confirmed:
+        return "Ẩm cao – cần kiểm tra thoát nước"
+    if (
+        zone.soil_moisture < zone.moisture_min
+        or zone.soil_moisture > zone.moisture_max
+    ) and zone.is_confirmed:
+        return "Đã kiểm tra hiện trường"
+    return "Ổn định"
 
 
 def _serialize_zone(zone: FarmZone) -> dict:
@@ -182,6 +224,7 @@ def _serialize_zone(zone: FarmZone) -> dict:
         delay_minutes = max(
             0, int((datetime.utcnow() - zone.recorded_at).total_seconds() // 60)
         )
+    src = zone.source_type or "none"
     return {
         "id": zone.id,
         "owner_id": zone.owner_id,
@@ -190,11 +233,19 @@ def _serialize_zone(zone: FarmZone) -> dict:
         "node_id": zone.node_id,
         "moisture_min": zone.moisture_min,
         "moisture_max": zone.moisture_max,
-        "soil_moisture": zone.soil_moisture,
-        "temperature": zone.temperature,
+        "soil_moisture": None if src == "none" else zone.soil_moisture,
+        "temperature": None if src == "none" else zone.temperature,
         "recorded_at": _to_utc_iso(zone.recorded_at),
+        "last_seen_at": _to_utc_iso(getattr(zone, "last_seen_at", None)),
         "delay_minutes": delay_minutes,
         "is_confirmed": zone.is_confirmed,
+        "source_type": src,
+        "source_label": _source_label_vi(src),
+        "battery_pct": getattr(zone, "battery_pct", None),
+        "is_device_paired": bool(getattr(zone, "device_token_hash", None)),
+        "device_token_prefix": getattr(zone, "device_token_prefix", None),
+        "device_paired_at": _to_utc_iso(getattr(zone, "device_paired_at", None)),
+        "status_text": _zone_status_text_local(zone),
         "assigned_caretaker_ids": _parse_json_list(zone.assigned_caretaker_ids),
     }
 
@@ -465,9 +516,10 @@ def create_zone(
         node_id=node_id,
         moisture_min=payload.moisture_min,
         moisture_max=payload.moisture_max,
-        soil_moisture=0.0,
-        temperature=0.0,
+        soil_moisture=None,
+        temperature=None,
         recorded_at=None,
+        source_type="none",
         is_confirmed=False,
         assigned_caretaker_ids="[]",
     )
@@ -529,14 +581,51 @@ def list_field_logs(
     ]
 
 
+# @router.get("/supplies", tags=["Materials"])
+# def list_approved_supplies(db: Session = Depends(get_db)):
+#     rows = (
+#         db.query(MaterialItemModel)
+#         .filter(MaterialItemModel.is_approved == True)
+#         .order_by(MaterialItemModel.id.asc())
+#         .all()
+#     )
+#     return [
+#         {
+#             "id": m.id,
+#             "name": m.name,
+#             "category": m.category,
+#             "spec_unit": m.spec_unit,
+#             "ref_price": m.ref_price,
+#             "composition": m.composition,
+#             "usage_guide": m.usage_guide,
+#             "source_name": m.source_name,
+#             "source_url": m.source_url or "",
+#             "verified_at": m.verified_at,
+#             "is_approved": m.is_approved,
+#         }
+#         for m in rows
+#     ]
+
 @router.get("/supplies", tags=["Materials"])
-def list_approved_supplies(db: Session = Depends(get_db)):
-    rows = (
-        db.query(MaterialItemModel)
-        .filter(MaterialItemModel.is_approved == True)
-        .order_by(MaterialItemModel.id.asc())
-        .all()
-    )
+def list_approved_supplies(
+    q: Optional[str] = None,
+    category: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    query = db.query(MaterialItemModel).filter(MaterialItemModel.is_approved == True)
+    if category and category.strip() and category.strip().lower() != "tất cả":
+        query = query.filter(MaterialItemModel.category.ilike(f"%{category.strip()}%"))
+    if q and q.strip():
+        kw = f"%{q.strip()}%"
+        query = query.filter(
+            or_(
+                MaterialItemModel.name.ilike(kw),
+                MaterialItemModel.composition.ilike(kw),
+                MaterialItemModel.category.ilike(kw),
+                MaterialItemModel.source_name.ilike(kw),
+            )
+        )
+    rows = query.order_by(MaterialItemModel.id.asc()).all()
     return [
         {
             "id": m.id,
@@ -553,6 +642,15 @@ def list_approved_supplies(db: Session = Depends(get_db)):
         }
         for m in rows
     ]
+
+@router.post("/supplies/crawl", tags=["Materials"])
+def trigger_supply_crawl(
+    limit: Optional[int] = None,
+    db: Session = Depends(get_db),
+):
+    """Crawl trực tiếp dữ liệu vật tư thật, giá mới nhất và thời điểm lấy dữ liệu (UTC+7)."""
+    # Lưu ý: khi deploy production hãy gắn kiểm tra quyền Admin cho endpoint này.
+    return sync_supplies_to_db(db, limit_override=limit)
 
 
 @router.post("/billing/vnpay/create", tags=["Billing"])

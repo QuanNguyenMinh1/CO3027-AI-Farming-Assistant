@@ -368,164 +368,6 @@ class NongTroService {
     return [];
   }
 
-  static List<MaterialItem> getApprovedMaterials() => [
-        MaterialItem(
-          id: 1,
-          name: 'Phân bón NPK Đầu Trâu 20-20-15+TE',
-          category: 'Phân bón',
-          specUnit: 'Bao 25kg',
-          refPrice: 465000,
-          composition: 'Đạm (N): 20%, Lân (P2O5): 20%, Kali (K2O): 15%, Trung vi lượng TE',
-          usageGuide: 'Bón thúc giai đoạn cây trồng ra hoa và nuôi trái non.',
-          sourceName: 'Công ty CP Phân bón Bình Điền (Bảng giá niêm yết Q4/2026)',
-          sourceUrl: 'https://binhdien.com/san-pham/dau-trau-20-20-15-te',
-          verifiedAt: '15/11/2026',
-          isApproved: true,
-        ),
-        MaterialItem(
-          id: 2,
-          name: 'Phân bón NPK Phú Mỹ 16-16-8+13S',
-          category: 'Phân bón',
-          specUnit: 'Bao 25kg',
-          refPrice: 410000,
-          composition: 'Đạm (N): 16%, Lân (P2O5): 16%, Kali (K2O): 8%, Lưu huỳnh (S): 13%',
-          usageGuide: 'Bón lót và bón thúc giai đoạn kiến thiết thân lá sau trồng 10–12 ngày.',
-          sourceName: 'Tổng Công ty Phân bón và Hóa chất Dầu khí (PVFCCo)',
-          sourceUrl: 'https://dpm.vn/san-pham/npk-phu-my-16-16-8',
-          verifiedAt: '18/11/2026',
-          isApproved: true,
-        ),
-        MaterialItem(
-          id: 3,
-          name: 'Phân bón hữu cơ vi sinh Sông Gianh',
-          category: 'Phân bón',
-          specUnit: 'Bao 25kg',
-          refPrice: 135000,
-          composition: 'Chất hữu cơ ≥ 22%, Vi sinh vật cố định đạm & phân giải lân ≥ 1x10^6 CFU/g',
-          usageGuide: 'Bón lót cải tạo đất và tăng độ tơi xốp cho vùng canh tác VietGAP.',
-          sourceName: 'Tổng Công ty Sông Gianh – Danh mục vật tư khuyến nông',
-          sourceUrl: 'https://songgianh.com.vn/phan-huu-co-vi-sinh',
-          verifiedAt: '10/11/2026',
-          isApproved: true,
-        ),
-        MaterialItem(
-          id: 4,
-          name: 'Hạt giống Rau ăn quả lai F1 Trang Nông',
-          category: 'Hạt giống',
-          specUnit: 'Gói 20g',
-          refPrice: 48000,
-          composition: 'Độ sạch ≥ 99%, Tỷ lệ nảy mầm ≥ 85%, Độ ẩm ≤ 8%',
-          usageGuide: 'Sinh trưởng khỏe, kháng bệnh phấn trắng tốt, phù hợp nhiều vùng khí hậu.',
-          sourceName: 'Công ty TNHH Hạt giống Trang Nông (Nhãn bao bì chuẩn)',
-          sourceUrl: 'https://trangnong.com.vn',
-          verifiedAt: '20/11/2026',
-          isApproved: true,
-        ),
-        MaterialItem(
-          id: 5,
-          name: 'Chế phẩm sinh học nấm đối kháng Trichoderma',
-          category: 'Phân bón',
-          specUnit: 'Gói 1kg',
-          refPrice: 65000,
-          composition: 'Bào tử nấm Trichoderma spp. ≥ 10^8 CFU/g',
-          usageGuide: 'Ủ phân chuồng hoặc trộn giá thể ngừa bệnh héo xanh, thối rễ cây trồng.',
-          sourceName: 'Viện Bảo vệ Thực vật – Tài liệu kỹ thuật VietGAP',
-          sourceUrl: 'https://ppri.org.vn/che-pham-trichoderma',
-          verifiedAt: '12/11/2026',
-          isApproved: true,
-        ),
-        MaterialItem(
-          id: 6,
-          name: 'Hạt giống Rau màu F1 Chịu Nhiệt',
-          category: 'Hạt giống',
-          specUnit: 'Gói 10g',
-          refPrice: null,
-          composition: 'Tỷ lệ nảy mầm ≥ 88%, đồng đều cao, thích nghi tốt nhà màng và ngoài trời',
-          usageGuide: 'Phù hợp luân canh rau màu quanh năm.',
-          sourceName: 'Trung tâm Khuyến nông Quốc gia',
-          sourceUrl: 'https://khuyennongvn.gov.vn',
-          verifiedAt: '05/11/2026',
-          isApproved: true,
-        ),
-        MaterialItem(
-          id: 7,
-          name: 'Phân bón NPK Đầu Trâu 16-16-8+9S',
-          category: 'Phân bón',
-          specUnit: 'Bao 25kg',
-          refPrice: 425000,
-          composition: 'Đạm (N): 16%, Lân (P2O5): 16%, Kali (K2O): 8%, Lưu huỳnh (S): 9%',
-          usageGuide: 'Bón lót và thúc giai đoạn phát triển thân cành cho cây trồng.',
-          sourceName: 'Công ty CP Phân bón Bình Điền (Danh mục sản phẩm)',
-          sourceUrl: 'https://binhdien.com/sanpham/npk-dau-trau/npk-dau-trau-16-16-8-9s.html',
-          verifiedAt: '15/11/2026',
-          isApproved: true,
-        ),
-        MaterialItem(
-          id: 8,
-          name: 'Phân bón Kali Sunfat (SOP) Phú Mỹ',
-          category: 'Phân bón',
-          specUnit: 'Bao 25kg',
-          refPrice: 540000,
-          composition: 'Kali hữu hiệu (K2O): 50%, Lưu huỳnh (S): 18%, Không chứa Clo',
-          usageGuide: 'Bón giai đoạn nuôi trái/củ giúp chắc ruột, tăng chất lượng nông sản.',
-          sourceName: 'Tổng Công ty Phân bón và Hóa chất Dầu khí (PVFCCo)',
-          sourceUrl: 'https://dpm.vn/san-pham/kali-phu-my',
-          verifiedAt: '18/11/2026',
-          isApproved: true,
-        ),
-        MaterialItem(
-          id: 9,
-          name: 'Phân trung vi lượng Canxi Bo Hữu Cơ',
-          category: 'Phân bón',
-          specUnit: 'Chai 500ml',
-          refPrice: 85000,
-          composition: 'Canxi (CaO): 10%, Bo (B): 2.000 ppm, Axit amin thực vật',
-          usageGuide: 'Hạn chế rụng hoa, chống nứt trái và tăng tỷ lệ đậu quả.',
-          sourceName: 'Danh mục vật tư nông nghiệp đạt chuẩn VietGAP',
-          sourceUrl: 'https://khuyennongvn.gov.vn/vat-tu-vietgap',
-          verifiedAt: '14/11/2026',
-          isApproved: true,
-        ),
-        MaterialItem(
-          id: 10,
-          name: 'Hạt giống Rau ăn lá lai F1 Phú Nông',
-          category: 'Hạt giống',
-          specUnit: 'Gói 20g',
-          refPrice: 52000,
-          composition: 'Độ sạch ≥ 99%, Tỷ lệ nảy mầm ≥ 85%, Độ ẩm ≤ 8%',
-          usageGuide: 'Sinh trưởng khỏe, thời gian thu hoạch ngắn, năng suất ổn định.',
-          sourceName: 'Công ty TNHH Hạt giống Phú Nông (Bảng thông số giống)',
-          sourceUrl: 'https://phunongseeds.vn',
-          verifiedAt: '19/11/2026',
-          isApproved: true,
-        ),
-        MaterialItem(
-          id: 11,
-          name: 'Phân trùn quế nguyên chất đã giảm ẩm',
-          category: 'Phân bón',
-          specUnit: 'Bao 25kg',
-          refPrice: 110000,
-          composition: 'Chất hữu cơ ≥ 30%, Humic & Fulvic tự nhiên, Độ ẩm ≤ 30%',
-          usageGuide: 'Bón gốc an toàn cho rau màu và cây ăn trái theo tiêu chuẩn VietGAP.',
-          sourceName: 'Liên hiệp Hợp tác xã Nông nghiệp Sạch',
-          sourceUrl: 'https://khuyennongvn.gov.vn',
-          verifiedAt: '21/11/2026',
-          isApproved: true,
-        ),
-        MaterialItem(
-          id: 12,
-          name: 'Phân bón lá Rong biển Hữu cơ Seaweed',
-          category: 'Phân bón',
-          specUnit: 'Gói 1kg',
-          refPrice: 145000,
-          composition: 'Chiết xuất tảo biển Ascophyllum nodosum ≥ 20%, Kali hữu cơ 12%',
-          usageGuide: 'Tăng sức đề kháng cho cây trồng khi thời tiết nắng nóng hoặc ngập úng.',
-          sourceName: 'Trung tâm Khuyến nông Quốc gia – Tài liệu canh tác bền vững',
-          sourceUrl: 'https://khuyennongvn.gov.vn/phan-bon-huu-co',
-          verifiedAt: '16/11/2026',
-          isApproved: true,
-        ),
-      ];
 
   Future<JsonMap> queryGroundedAI({
     required UserProfile currentUser,
@@ -702,6 +544,154 @@ class NongTroService {
       return res.statusCode == 200;
     } catch (_) {
       return false;
+    }
+  }
+
+  Future<List<MaterialItem>> fetchSupplies({String? query, String? category}) async {
+    final baseUrl = await getBaseUrl();
+    final params = <String, String>{};
+    if (query != null && query.trim().isNotEmpty) {
+      params['q'] = query.trim();
+    }
+    if (category != null && category.trim().isNotEmpty) {
+      params['category'] = category.trim();
+    }
+    final uri = Uri.parse('$baseUrl/api/v1/supplies')
+        .replace(queryParameters: params.isEmpty ? null : params);
+
+    final resp = await http
+        .get(uri, headers: _authHeaders())
+        .timeout(const Duration(seconds: 12));
+    if (resp.statusCode != 200) {
+      throw Exception('Không tải được danh mục vật tư (${resp.statusCode})');
+    }
+    final List<dynamic> data = jsonDecode(utf8.decode(resp.bodyBytes));
+    return data
+        .map((e) => MaterialItem.fromJson(JsonMap.from(e)))
+        .toList();
+  }
+
+  Future<JsonMap> crawlSuppliesNow({int? limit}) async {
+    final baseUrl = await getBaseUrl();
+    final uri = Uri.parse('$baseUrl/api/v1/supplies/crawl').replace(
+      queryParameters: limit == null ? null : {'limit': '$limit'},
+    );
+    final resp = await http
+        .post(uri, headers: _authHeaders())
+        .timeout(const Duration(seconds: 180));
+    if (resp.statusCode != 200) {
+      throw Exception('Đồng bộ giá thất bại (${resp.statusCode})');
+    }
+    return JsonMap.from(jsonDecode(utf8.decode(resp.bodyBytes)));
+  }
+
+  String _extractApiError(http.Response res, String fallback) {
+    try {
+      final body = jsonDecode(utf8.decode(res.bodyBytes));
+      if (body is Map && body['detail'] != null) {
+        return body['detail'].toString();
+      }
+    } catch (_) {}
+    return '$fallback (${res.statusCode})';
+  }
+
+  Future<({bool? demoMode, String? error})> toggleDemoMode({
+    required bool enabled,
+  }) async {
+    try {
+      final baseUrl = await getBaseUrl();
+      final res = await http
+          .post(
+            Uri.parse('$baseUrl/api/v1/zones/demo-mode'),
+            headers: _authHeaders(),
+            body: jsonEncode({'enabled': enabled}),
+          )
+          .timeout(const Duration(seconds: 8));
+      if (res.statusCode == 200) {
+        final data = JsonMap.from(jsonDecode(utf8.decode(res.bodyBytes)));
+        return (demoMode: data['demo_mode'] == true, error: null);
+      }
+      return (
+        demoMode: null,
+        error: _extractApiError(res, 'Không thể đổi chế độ dữ liệu mẫu'),
+      );
+    } catch (e) {
+      return (demoMode: null, error: 'Lỗi kết nối máy chủ: $e');
+    }
+  }
+
+  Future<String?> recordManualReading({
+    required int zoneId,
+    required double soilMoisture,
+    double? temp,
+    String note = '',
+  }) async {
+    try {
+      final baseUrl = await getBaseUrl();
+      final payload = <String, dynamic>{
+        'soil_moisture': soilMoisture,
+        'note': note.trim(),
+      };
+      if (temp != null) payload['temp'] = temp;
+      final res = await http
+          .post(
+            Uri.parse('$baseUrl/api/v1/zones/$zoneId/manual-reading'),
+            headers: _authHeaders(),
+            body: jsonEncode(payload),
+          )
+          .timeout(const Duration(seconds: 8));
+      if (res.statusCode == 200) return null;
+      return _extractApiError(res, 'Không lưu được số đo nhập tay');
+    } catch (e) {
+      return 'Lỗi kết nối máy chủ: $e';
+    }
+  }
+
+  Future<({JsonMap? data, String? error})> pairDeviceToken({
+    required int zoneId,
+    String? nodeId,
+  }) async {
+    try {
+      final baseUrl = await getBaseUrl();
+      final body = <String, dynamic>{};
+      if (nodeId != null && nodeId.trim().isNotEmpty) {
+        body['node_id'] = nodeId.trim().toUpperCase();
+      }
+      final res = await http
+          .post(
+            Uri.parse('$baseUrl/api/v1/zones/$zoneId/device-token'),
+            headers: _authHeaders(),
+            body: jsonEncode(body),
+          )
+          .timeout(const Duration(seconds: 8));
+      if (res.statusCode == 200) {
+        return (
+          data: JsonMap.from(jsonDecode(utf8.decode(res.bodyBytes))),
+          error: null,
+        );
+      }
+      return (
+        data: null,
+        error: _extractApiError(res, 'Không thể cấp token thiết bị'),
+      );
+    } catch (e) {
+      return (data: null, error: 'Lỗi kết nối máy chủ: $e');
+    }
+  }
+
+  Future<String?> unpairDeviceToken({required int zoneId}) async {
+    try {
+      final baseUrl = await getBaseUrl();
+      final res = await http
+          .delete(
+            Uri.parse('$baseUrl/api/v1/zones/$zoneId/device-token'),
+            headers: _authHeaders(),
+          )
+          .timeout(const Duration(seconds: 8));
+      if (res.statusCode == 200) return null;
+      return _extractApiError(res, 'Không thể hủy ghép nối thiết bị');
+    } catch (e) {
+      return 'Lỗi kết nối máy chủ: $e';
     }
   }
 }

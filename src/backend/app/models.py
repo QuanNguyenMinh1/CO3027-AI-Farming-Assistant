@@ -16,6 +16,7 @@ class UserAccount(Base):
     plan_type = Column(String(30), nullable=False, default="TRIAL_14D")
     plan_end_at = Column(DateTime, nullable=True)
     is_active = Column(Boolean, nullable=False, default=True)
+    demo_mode = Column(Boolean, nullable=False, default=False)
     created_at = Column(DateTime, server_default=func.now())
 
 
@@ -56,11 +57,20 @@ class FarmZone(Base):
     node_id = Column(String(50), nullable=False)
     moisture_min = Column(Float, default=60.0)
     moisture_max = Column(Float, default=80.0)
-    soil_moisture = Column(Float, default=0.0)
-    temperature = Column(Float, default=0.0)
+    soil_moisture = Column(Float, nullable=True, default=0.0)
+    temperature = Column(Float, nullable=True, default=0.0)
     recorded_at = Column(DateTime, nullable=True)
     is_confirmed = Column(Boolean, default=False)
     assigned_caretaker_ids = Column(Text, default="[]")
+
+    # Phân biệt minh bạch nguồn số liệu & ghép nối thiết bị thật
+    source_type = Column(String(20), nullable=False, default="none")  # none | iot_device | simulator | manual_input
+    battery_pct = Column(Integer, nullable=True)
+    device_token_hash = Column(String(64), nullable=True)
+    device_token_prefix = Column(String(16), nullable=True)
+    device_paired_at = Column(DateTime, nullable=True)
+    last_seen_at = Column(DateTime, nullable=True)
+    is_demo_zone = Column(Boolean, nullable=False, default=False)
 
 
 class TelemetryRecord(Base):
@@ -71,6 +81,9 @@ class TelemetryRecord(Base):
     node_id = Column(String(50), nullable=False)
     soil_moisture = Column(Float, nullable=False)
     temperature = Column(Float, nullable=False)
+    source_type = Column(String(20), nullable=False, default="simulator")  # iot_device | simulator | manual_input
+    battery_pct = Column(Integer, nullable=True)
+    note = Column(Text, nullable=True)
     recorded_at = Column(DateTime, server_default=func.now())
 
 

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:html' as html;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import '../models/nong_tro_models.dart';
 import '../services/nong_tro_service.dart';
@@ -23,6 +24,9 @@ class _NongTroAIHomeState extends State<NongTroAIHome> {
   final NumberFormat _currencyFmt = NumberFormat('#,###', 'vi_VN');
 
   UserProfile? _loggedInUser;
+  bool _isTogglingDemo = false;
+  Timer? _zonesPollTimer;
+  bool _isPollingZones = false;
   bool _checkingSession = true;
   bool _authLoading = false;
   bool _isRegisterMode = false;
@@ -44,7 +48,7 @@ class _NongTroAIHomeState extends State<NongTroAIHome> {
   final TextEditingController _materialSearchCtrl = TextEditingController();
   String _materialSearch = '';
   String _selectedSpecFilter = 'Tất cả quy cách';
-  final Set<int> _selectedCompareIds = {1, 2};
+  final Set<int> _selectedCompareIds = {};
 
   final TextEditingController _loginUserCtrl = TextEditingController();
   final TextEditingController _loginPassCtrl = TextEditingController();
@@ -68,7 +72,9 @@ class _NongTroAIHomeState extends State<NongTroAIHome> {
   @override
   void initState() {
     super.initState();
-    _materials = NongTroService.getApprovedMaterials();
+    _startZonesPolling();
+    _materials = [];
+    _loadSupplies();
     _fieldLogs = _service.loadLocalFieldLogs();
     _isOnline = html.window.navigator.onLine ?? true;
 
@@ -89,6 +95,16 @@ class _NongTroAIHomeState extends State<NongTroAIHome> {
     });
 
     _bootstrapApp();
+  }
+
+  Future<void> _loadSupplies() async {
+    try {
+      final items = await _service.fetchSupplies();
+      if (!mounted) return;
+      setState(() => _materials = items);
+    } catch (e) {
+      debugPrint('Lỗi tải danh mục vật tư: $e');
+    }
   }
 
   Future<void> _bootstrapApp() async {
@@ -201,6 +217,7 @@ class _NongTroAIHomeState extends State<NongTroAIHome> {
 
   @override
   void dispose() {
+    _zonesPollTimer?.cancel();
     _onlineSub?.cancel();
     _offlineSub?.cancel();
     _materialSearchCtrl.dispose();
@@ -347,7 +364,9 @@ class _NongTroAIHomeState extends State<NongTroAIHome> {
 
   List<FarmZone> get _visibleZones {
     if (_loggedInUser == null) return [];
-    return _zones.where((z) => z.canAccess(_currentUser)).toList();
+    final list = _zones.where((z) => z.canAccess(_currentUser)).toList();
+    list.sort((a, b) => a.id.compareTo(b.id));
+    return list;
   }
 
   List<FieldLogEntry> get _visibleFieldLogs {
@@ -358,10 +377,12 @@ class _NongTroAIHomeState extends State<NongTroAIHome> {
   List<AppNotification> _buildNotifications() {
     final items = <AppNotification>[];
     for (final z in _visibleZones) {
+      if (!z.hasData) continue;
       if (z.isStale) {
         items.add(AppNotification(
-          title: '${z.name}: Số liệu chưa cập nhật',
-          subtitle: 'Cập nhật gần nhất: ${z.lastUpdatedLabel}. Nên kiểm tra trực tiếp tại vườn.',
+          title: '${z.name}: ${z.statusLabel}',
+          subtitle:
+              'Cập nhật gần nhất: ${z.lastUpdatedLabel} (${z.sourceBadgeLabel}). Kiểm tra thiết bị hoặc nhập số đo mới.',
           isWarning: false,
           targetTabIndex: 0,
           zone: z,
@@ -370,7 +391,7 @@ class _NongTroAIHomeState extends State<NongTroAIHome> {
         items.add(AppNotification(
           title: '${z.name}: ${z.statusLabel}',
           subtitle:
-              'Độ ẩm đất ${z.soilMoisture.toStringAsFixed(1)}% (mức phù hợp ${z.moistureMin.toInt()}–${z.moistureMax.toInt()}%).',
+              'Độ ẩm đất ${z.moistureDisplay} (mức phù hợp ${z.moistureMin.toInt()}–${z.moistureMax.toInt()}%) • ${z.sourceBadgeLabel}.',
           isWarning: true,
           targetTabIndex: 0,
           zone: z,
@@ -1255,10 +1276,8 @@ class _NongTroAIHomeState extends State<NongTroAIHome> {
                     Icon(_isOnline ? Icons.signal_cellular_alt : Icons.signal_cellular_off, size: 15),
                     const SizedBox(width: 4),
                     Text(
-                      _isOnline
-                          ? (isMobile ? 'Có mạng' : 'Đang kết nối')
-                          : (isMobile ? 'Mất mạng' : 'Mất kết nối'),
-                      style: TextStyle(fontSize: isMobile ? 11 : 12, fontWeight: FontWeight.bold),
+                      _headerConnectionLabel(isMobile),
+                      style: TextStyle(fontSize: isMobile ? 10.5 : 12, fontWeight: FontWeight.bold),
                     ),
                   ],
                 ),
@@ -1641,9 +1660,15 @@ class _NongTroAIHomeState extends State<NongTroAIHome> {
                           ),
                           _buildStatusChip(
                             icon: Icons.history_toggle_off,
-                            label: '$staleCount khu chưa cập nhật',
+                            label: '$staleCount khu mất tín hiệu / cũ',
                             bgColor: kNeutralGrey.withValues(alpha: 0.14),
                             fgColor: kNeutralGrey,
+                          ),
+                          _buildStatusChip(
+                            icon: Icons.sensors_off,
+                            label: '${zones.where((z) => !z.hasData).length} chưa gắn cảm biến',
+                            bgColor: Colors.blueGrey.withValues(alpha: 0.12),
+                            fgColor: Colors.blueGrey[700]!,
                           ),
                           _buildStatusChip(
                             icon: Icons.grid_view_rounded,
@@ -1653,6 +1678,66 @@ class _NongTroAIHomeState extends State<NongTroAIHome> {
                           ),
                         ],
                       ),
+                      if (canManageCaretakers) ...[
+                        const SizedBox(height: 10),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                          decoration: BoxDecoration(
+                            color: Colors.grey[100],
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: Colors.black12),
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(Icons.science_outlined, size: 18, color: Color(0xFF1565C0)),
+                              const SizedBox(width: 8),
+                              const Expanded(
+                                child: Text(
+                                  'Chế độ dữ liệu mẫu (Demo) — dùng khi chưa lắp cảm biến thật',
+                                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                                ),
+                              ),
+                              Switch(
+                                value: _currentUser.demoMode,
+                                activeThumbColor: const Color(0xFF1565C0),
+                                onChanged: _isTogglingDemo ? null : (v) => _handleToggleDemoMode(v),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                      if (_currentUser.demoMode || zones.any((z) => z.isSimulatedData)) ...[
+                        const SizedBox(height: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFE3F2FD),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: const Color(0xFF90CAF9)),
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(Icons.info_outline, size: 18, color: Color(0xFF1565C0)),
+                              const SizedBox(width: 8),
+                              const Expanded(
+                                child: Text(
+                                  'Đang xem số liệu mô phỏng — không phải số đo cảm biến thật ngoài vườn.',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: Color(0xFF0D47A1),
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                              if (canManageCaretakers && _currentUser.demoMode)
+                                TextButton(
+                                  onPressed: _isTogglingDemo ? null : () => _handleToggleDemoMode(false),
+                                  child: const Text('Tắt Demo', style: TextStyle(fontSize: 12)),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -1734,7 +1819,7 @@ class _NongTroAIHomeState extends State<NongTroAIHome> {
       margin: EdgeInsets.zero,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(14),
-        side: BorderSide(color: statusColor.withValues(alpha: 0.6), width: 1.5),
+        side: BorderSide(color: _zoneStatusColor(z).withValues(alpha: 0.6), width: 1.5),
       ),
       child: Padding(
         padding: EdgeInsets.all(isMobile ? 12 : 14),
@@ -1752,16 +1837,37 @@ class _NongTroAIHomeState extends State<NongTroAIHome> {
                 children: [
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(color: statusColor, borderRadius: BorderRadius.circular(20)),
+                    decoration: BoxDecoration(color: _zoneStatusColor(z), borderRadius: BorderRadius.circular(20)),
                     child: Text(z.statusLabel.toUpperCase(),
                         style: const TextStyle(color: Colors.white, fontSize: 10.5, fontWeight: FontWeight.bold)),
                   ),
-                  Text(z.lastUpdatedLabel,
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
-                        color: z.isStale ? kNeutralGrey : Colors.black54,
-                      )),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      if (z.hasData) _buildSourceBadge(z),
+                      if (z.hasData && z.batteryPct != null)
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              z.batteryPct! <= 20 ? Icons.battery_alert : Icons.battery_std,
+                              size: 13.5,
+                              color: z.batteryPct! <= 20 ? kAmberAlert : Colors.black54,
+                            ),
+                            Text('${z.batteryPct}%',
+                                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.black54)),
+                          ],
+                        ),
+                      Text(z.lastUpdatedLabel,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: (!z.hasData || z.isStale) ? kNeutralGrey : Colors.black54,
+                          )),
+                    ],
+                  ),
                 ],
               ),
             ),
@@ -1771,8 +1877,12 @@ class _NongTroAIHomeState extends State<NongTroAIHome> {
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis),
             const SizedBox(height: 2),
-            Text('Cây trồng: ${z.cropType} • Cảm biến: ${z.nodeId}',
-                style: const TextStyle(fontSize: 12, color: Colors.black54)),
+            Text(
+              'Cây trồng: ${z.cropType} • Mã: ${z.nodeId}${z.isDevicePaired ? " • Đã ghép token" : ""}',
+              style: const TextStyle(fontSize: 12, color: Colors.black54),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
             if (canManageCaretakers) ...[
               const SizedBox(height: 4),
               Text(
@@ -1790,22 +1900,22 @@ class _NongTroAIHomeState extends State<NongTroAIHome> {
                     label: isMobile
                         ? 'Độ ẩm (${z.moistureMin.toInt()}–${z.moistureMax.toInt()}%)'
                         : 'Độ ẩm đất (Chuẩn ${z.moistureMin.toInt()}–${z.moistureMax.toInt()}%)',
-                    value: '${z.soilMoisture.toStringAsFixed(1)}%',
-                    color: statusColor,
+                    value: z.moistureDisplay,
+                    color: _zoneStatusColor(z),
                   ),
                 ),
                 const SizedBox(width: 8),
                 Expanded(
                   child: _buildMetricBox(
                     label: isMobile ? 'Nhiệt độ' : 'Nhiệt độ không khí',
-                    value: '${z.temp.toStringAsFixed(1)}°C',
-                    color: Colors.black87,
+                    value: z.tempDisplay,
+                    color: z.hasData ? Colors.black87 : kNeutralGrey,
                   ),
                 ),
               ],
             ),
             if (isWideScreen) const Spacer() else const SizedBox(height: 12),
-            if (isMobile && canManageCaretakers)
+            if (isMobile)
               Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -1820,38 +1930,523 @@ class _NongTroAIHomeState extends State<NongTroAIHome> {
                     onPressed: () => _openQuickFieldLogDialog(preselectedZone: z),
                   ),
                   const SizedBox(height: 6),
-                  OutlinedButton.icon(
-                    icon: const Icon(Icons.person_add_alt_1, size: 17),
-                    label: const Text('Giao người phụ trách', style: TextStyle(fontSize: 13)),
-                    onPressed: () => _openAssignCaretakerDialog(z),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      OutlinedButton.icon(
+                        icon: const Icon(Icons.edit_note, size: 17),
+                        label: const Text('Nhập tay', style: TextStyle(fontSize: 12.5)),
+                        onPressed: () => _openManualReadingDialog(z),
+                      ),
+                      if (canManageCaretakers) ...[
+                        OutlinedButton.icon(
+                          icon: const Icon(Icons.sensors, size: 16),
+                          label: const Text('Cảm biến', style: TextStyle(fontSize: 12.5)),
+                          onPressed: () => _openDevicePairDialog(z),
+                        ),
+                        OutlinedButton.icon(
+                          icon: const Icon(Icons.person_add_alt_1, size: 16),
+                          label: const Text('Giao việc', style: TextStyle(fontSize: 12.5)),
+                          onPressed: () => _openAssignCaretakerDialog(z),
+                        ),
+                      ],
+                    ],
                   ),
                 ],
               )
             else
-              Row(
+              Column(
                 children: [
-                  Expanded(
-                    child: ElevatedButton.icon(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: z.needsFieldCheck ? kAmberAlert : kForestGreen,
-                        foregroundColor: Colors.white,
+                  Row(
+                    children: [
+                      Expanded(
+                        child: ElevatedButton.icon(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: z.needsFieldCheck ? kAmberAlert : kForestGreen,
+                            foregroundColor: Colors.white,
+                          ),
+                          icon: Icon(z.needsFieldCheck ? Icons.fact_check : Icons.add_a_photo, size: 17),
+                          label: Text(z.needsFieldCheck ? 'Xác nhận & Ghi nhật ký' : 'Ghi nhật ký',
+                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5)),
+                          onPressed: () => _openQuickFieldLogDialog(preselectedZone: z),
+                        ),
                       ),
-                      icon: Icon(z.needsFieldCheck ? Icons.fact_check : Icons.add_a_photo, size: 17),
-                      label: Text(z.needsFieldCheck ? 'Xác nhận & Ghi nhật ký' : 'Ghi nhật ký',
-                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5)),
-                      onPressed: () => _openQuickFieldLogDialog(preselectedZone: z),
-                    ),
+                      if (canManageCaretakers) ...[
+                        const SizedBox(width: 8),
+                        OutlinedButton.icon(
+                          icon: const Icon(Icons.person_add_alt_1, size: 17),
+                          label: const Text('Giao việc', style: TextStyle(fontSize: 12.5)),
+                          onPressed: () => _openAssignCaretakerDialog(z),
+                        ),
+                      ],
+                    ],
                   ),
-                  if (canManageCaretakers) ...[
-                    const SizedBox(width: 8),
-                    OutlinedButton.icon(
-                      icon: const Icon(Icons.person_add_alt_1, size: 17),
-                      label: const Text('Giao việc', style: TextStyle(fontSize: 12.5)),
-                      onPressed: () => _openAssignCaretakerDialog(z),
-                    ),
-                  ],
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          icon: const Icon(Icons.edit_note, size: 17),
+                          label: const Text('Nhập số đo tay', style: TextStyle(fontSize: 12)),
+                          onPressed: () => _openManualReadingDialog(z),
+                        ),
+                      ),
+                      if (canManageCaretakers) ...[
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            icon: const Icon(Icons.sensors, size: 16),
+                            label: Text(
+                              z.isDevicePaired ? 'Cảm biến (Đã ghép)' : 'Ghép cảm biến',
+                              style: const TextStyle(fontSize: 12),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            onPressed: () => _openDevicePairDialog(z),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
                 ],
               ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _startZonesPolling() {
+    _zonesPollTimer?.cancel();
+    _zonesPollTimer = Timer.periodic(
+      const Duration(seconds: 10),
+      (_) => _pollZonesIfNeeded(),
+    );
+  }
+
+  Future<void> _pollZonesIfNeeded() async {
+    if (!mounted ||
+        _loggedInUser == null ||
+        _selectedNavIndex != 0 ||
+        _isPollingZones ||
+        _isTogglingDemo) {
+      return;
+    }
+    _isPollingZones = true;
+    try {
+      final res = await _service.fetchZones();
+      if (!mounted || !res.ok) return;
+      res.zones.sort((a, b) => a.id.compareTo(b.id));
+      setState(() {
+        _zones
+          ..clear()
+          ..addAll(res.zones);
+      });
+    } finally {
+      _isPollingZones = false;
+    }
+  }
+  Future<void> _reloadZonesOnly() async {
+    final res = await _service.fetchZones();
+    if (res.ok && mounted) {
+      res.zones.sort((a, b) => a.id.compareTo(b.id));
+      setState(() {
+        _zones
+          ..clear()
+          ..addAll(res.zones);
+      });
+    }
+  }
+
+  Color _zoneStatusColor(FarmZone z) {
+    if (!z.hasData) return Colors.blueGrey;
+    if (z.isStale) return kNeutralGrey;
+    if (z.needsFieldCheck) return kAmberAlert;
+    return kForestGreen;
+  }
+
+  Color _zoneSourceColor(FarmZone z) {
+    switch (z.sourceType) {
+      case 'iot_device':
+        return const Color(0xFF2E7D32);
+      case 'simulator':
+        return const Color(0xFF1565C0);
+      case 'manual_input':
+        return const Color(0xFF6A1B9A);
+      default:
+        return Colors.blueGrey;
+    }
+  }
+
+  String _headerConnectionLabel(bool isMobile) {
+    if (!_isOnline) return isMobile ? 'Mất mạng' : 'Mất kết nối máy chủ';
+    final zones = _visibleZones;
+    final realOnline = zones.where((z) => z.isRealSensorData && !z.isStale).length;
+    final simOnline = zones.where((z) => z.isSimulatedData && !z.isStale).length;
+    if (isMobile) {
+      return 'OK • ${realOnline + simOnline}/${zones.length}';
+    }
+    if (realOnline > 0) {
+      return 'Máy chủ trực tuyến • $realOnline/${zones.length} cảm biến';
+    }
+    if (simOnline > 0) {
+      return 'Máy chủ trực tuyến • $simOnline/${zones.length} mô phỏng';
+    }
+    return 'Máy chủ trực tuyến • 0/${zones.length} cảm biến';
+  }
+
+  Widget _buildSourceBadge(FarmZone z) {
+    final color = _zoneSourceColor(z);
+    IconData icon;
+    switch (z.sourceType) {
+      case 'iot_device':
+        icon = Icons.sensors;
+        break;
+      case 'simulator':
+        icon = Icons.science_outlined;
+        break;
+      case 'manual_input':
+        icon = Icons.edit_note;
+        break;
+      default:
+        icon = Icons.sensors_off;
+    }
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: color.withValues(alpha: 0.45)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 12, color: color),
+          const SizedBox(width: 3),
+          Text(
+            z.sourceBadgeLabel,
+            style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.bold, color: color),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _handleToggleDemoMode(bool enabled) async {
+    setState(() => _isTogglingDemo = true);
+    final res = await _service.toggleDemoMode(enabled: enabled);
+    if (!mounted) return;
+    if (res.error != null) {
+      setState(() => _isTogglingDemo = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(res.error!), backgroundColor: kAmberAlert),
+      );
+      return;
+    }
+    _loggedInUser?.demoMode = res.demoMode ?? enabled;
+    await _reloadZonesOnly();
+    if (!mounted) return;
+    setState(() => _isTogglingDemo = false);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          (res.demoMode ?? enabled)
+              ? 'Đã bật số liệu mô phỏng cho các khu chưa gắn cảm biến thật.'
+              : 'Đã tắt dữ liệu mẫu — các khu chưa gắn cảm biến trở về --% / --°C.',
+        ),
+        backgroundColor: kForestGreen,
+      ),
+    );
+  }
+
+  void _openManualReadingDialog(FarmZone z) {
+    final moistureCtrl = TextEditingController(
+      text: z.hasData ? z.soilMoisture.toStringAsFixed(1) : '',
+    );
+    final tempCtrl = TextEditingController(
+      text: z.hasData ? z.temp.toStringAsFixed(1) : '',
+    );
+    final noteCtrl = TextEditingController();
+    String? errText;
+    bool saving = false;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: Text('Nhập số đo tay • ${z.name}', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Số liệu nhập tay được gắn nhãn "Nhập tay" minh bạch và tự báo cũ sau 24 giờ.',
+                  style: TextStyle(fontSize: 12, color: Colors.black54),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: moistureCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(
+                    labelText: 'Độ ẩm đất (%) *',
+                    hintText: 'Ví dụ: 65.5',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: tempCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(
+                    labelText: 'Nhiệt độ không khí (°C, tùy chọn)',
+                    hintText: 'Ví dụ: 29.0',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: noteCtrl,
+                  maxLines: 2,
+                  decoration: const InputDecoration(
+                    labelText: 'Ghi chú kiểm tra',
+                    hintText: 'Ví dụ: Đo bằng bút đo ẩm cầm tay tại luống 2',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+                if (errText != null) ...[
+                  const SizedBox(height: 8),
+                  Text(errText!, style: const TextStyle(color: Colors.red, fontSize: 12)),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: saving ? null : () => Navigator.of(ctx).pop(),
+              child: const Text('Hủy'),
+            ),
+            ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(backgroundColor: kForestGreen, foregroundColor: Colors.white),
+              icon: const Icon(Icons.save, size: 16),
+              label: Text(saving ? 'Đang lưu...' : 'Lưu số đo'),
+              onPressed: saving
+                  ? null
+                  : () async {
+                      final m = double.tryParse(moistureCtrl.text.trim().replaceAll(',', '.'));
+                      if (m == null || m < 0 || m > 100) {
+                        setDlg(() => errText = 'Vui lòng nhập độ ẩm đất hợp lệ (0–100%).');
+                        return;
+                      }
+                      double? t;
+                      final rawT = tempCtrl.text.trim().replaceAll(',', '.');
+                      if (rawT.isNotEmpty) {
+                        t = double.tryParse(rawT);
+                        if (t == null || t < -20 || t > 80) {
+                          setDlg(() => errText = 'Nhiệt độ không hợp lệ (-20 đến 80°C).');
+                          return;
+                        }
+                      }
+                      setDlg(() {
+                        saving = true;
+                        errText = null;
+                      });
+                      final err = await _service.recordManualReading(
+                        zoneId: z.id,
+                        soilMoisture: m,
+                        temp: t,
+                        note: noteCtrl.text,
+                      );
+                      if (!ctx.mounted) return;
+                      if (err != null) {
+                        setDlg(() {
+                          saving = false;
+                          errText = err;
+                        });
+                        return;
+                      }
+                      Navigator.of(ctx).pop();
+                      await _reloadZonesOnly();
+                      if (mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('Đã lưu số đo nhập tay cho khu vườn.'),
+                            backgroundColor: kForestGreen,
+                          ),
+                        );
+                      }
+                    },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _openDevicePairDialog(FarmZone z) {
+    final nodeCtrl = TextEditingController(text: z.nodeId);
+    String? issuedToken;
+    String? errText;
+    bool busy = false;
+    bool isPaired = z.isDevicePaired;
+    String? prefix = z.deviceTokenPrefix;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: Text('Ghép nối cảm biến IoT • ${z.name}', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Zone ID: ${z.id} • Endpoint: POST /api/v1/telemetry',
+                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.black87)),
+                const SizedBox(height: 6),
+                Text(
+                  isPaired
+                      ? 'Trạng thái: Đã ghép nối token (${prefix ?? "ntdev_***"}…)'
+                      : 'Trạng thái: Chưa cấp token thiết bị riêng.',
+                  style: TextStyle(fontSize: 12, color: isPaired ? kForestGreen : Colors.blueGrey),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: nodeCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Mã thiết bị (node_id)',
+                    hintText: 'Ví dụ: NODE-01',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                const Text(
+                  'Mô hình mạch gợi ý: ESP32 + cảm biến độ ẩm đất điện dung (GPIO 34) + DHT22/AHT20 (GPIO 15), gửi header X-Device-Token định kỳ.',
+                  style: TextStyle(fontSize: 11.5, color: Colors.black54),
+                ),
+                if (issuedToken != null) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFFF8E1),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: const Color(0xFFFFE082)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Token chỉ hiện 1 lần — sao chép để nạp vào ESP32 / Wokwi / simulate_iot.py:',
+                          style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: Color(0xFFE65100)),
+                        ),
+                        const SizedBox(height: 6),
+                        SelectableText(
+                          issuedToken!,
+                          style: const TextStyle(fontFamily: 'monospace', fontSize: 12, fontWeight: FontWeight.bold),
+                        ),
+                        const SizedBox(height: 6),
+                        TextButton.icon(
+                          icon: const Icon(Icons.copy, size: 15),
+                          label: const Text('Sao chép token', style: TextStyle(fontSize: 12)),
+                          onPressed: () {
+                            final t = issuedToken!;
+                            Clipboard.setData(ClipboardData(text: t)).then((_) {
+                              if (mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(content: Text('Đã sao chép device token.')),
+                                );
+                              }
+                            }).catchError((_) {
+                              if (mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(content: Text('Trình duyệt chặn clipboard — hãy bôi đen và copy thủ công.')),
+                                );
+                              }
+                            });
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+                if (errText != null) ...[
+                  const SizedBox(height: 8),
+                  Text(errText!, style: const TextStyle(color: Colors.red, fontSize: 12)),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            if (isPaired)
+              TextButton(
+                onPressed: busy
+                    ? null
+                    : () async {
+                        setDlg(() {
+                          busy = true;
+                          errText = null;
+                        });
+                        final err = await _service.unpairDeviceToken(zoneId: z.id);
+                        if (!ctx.mounted) return;
+                        if (err != null) {
+                          setDlg(() {
+                            busy = false;
+                            errText = err;
+                          });
+                          return;
+                        }
+                        setDlg(() {
+                          busy = false;
+                          isPaired = false;
+                          prefix = null;
+                          issuedToken = null;
+                        });
+                        await _reloadZonesOnly();
+                      },
+                child: const Text('Hủy ghép nối', style: TextStyle(color: Colors.red)),
+              ),
+            TextButton(
+              onPressed: busy ? null : () => Navigator.of(ctx).pop(),
+              child: const Text('Đóng'),
+            ),
+            ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(backgroundColor: kForestGreen, foregroundColor: Colors.white),
+              icon: const Icon(Icons.vpn_key, size: 16),
+              label: Text(isPaired ? 'Cấp token mới' : 'Cấp token'),
+              onPressed: busy
+                  ? null
+                  : () async {
+                      setDlg(() {
+                        busy = true;
+                        errText = null;
+                      });
+                      final res = await _service.pairDeviceToken(
+                        zoneId: z.id,
+                        nodeId: nodeCtrl.text,
+                      );
+                      if (!ctx.mounted) return;
+                      if (res.error != null || res.data == null) {
+                        setDlg(() {
+                          busy = false;
+                          errText = res.error ?? 'Không cấp được token.';
+                        });
+                        return;
+                      }
+                      setDlg(() {
+                        busy = false;
+                        isPaired = true;
+                        issuedToken = res.data!['device_token']?.toString();
+                        prefix = res.data!['device_token_prefix']?.toString();
+                      });
+                      await _reloadZonesOnly();
+                    },
+            ),
           ],
         ),
       ),
@@ -2398,7 +2993,7 @@ class _NongTroAIHomeState extends State<NongTroAIHome> {
                     onPressed: () => _sendAIQuestion('Độ ẩm đất tại các khu vực canh tác hiện tại là bao nhiêu?'),
                   ),
                   ActionChip(
-                    label: const Text('Giá NPK Đầu Trâu 20-20-15?', style: TextStyle(fontSize: 12)),
+                    label: const Text('Giá SUMO CANXI-BO?', style: TextStyle(fontSize: 12)),
                     onPressed: () => _sendAIQuestion('Giá và quy cách phân bón NPK Đầu Trâu 20-20-15?'),
                   ),
                   ActionChip(

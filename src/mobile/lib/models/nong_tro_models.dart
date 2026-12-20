@@ -24,6 +24,7 @@ class UserProfile {
   final UserRole role;
   String planType;
   DateTime trialEndAt;
+  bool demoMode;
 
   UserProfile({
     required this.id,
@@ -33,6 +34,7 @@ class UserProfile {
     required this.role,
     required this.planType,
     required this.trialEndAt,
+    this.demoMode = false,
   });
 
   String get roleLabel {
@@ -94,6 +96,7 @@ class UserProfile {
       planType: (json['plan_type'] ?? json['planType'] ?? 'TRIAL_14D').toString(),
       trialEndAt: DateTime.tryParse(rawEnd)?.toLocal() ??
         DateTime.now().add(const Duration(days: 14)),
+      demoMode: json['demo_mode'] == true,
     );
   }
 }
@@ -109,6 +112,13 @@ class FarmZone {
   double soilMoisture;
   double temp;
   DateTime recordedAt;
+  bool hasRecordedAt;
+  String sourceType; // none | iot_device | simulator | manual_input
+  String sourceLabel;
+  int? batteryPct;
+  bool isDevicePaired;
+  String? deviceTokenPrefix;
+  DateTime? devicePairedAt;
   bool isConfirmed;
   List<int> assignedCaretakerIds;
 
@@ -123,19 +133,62 @@ class FarmZone {
     required this.soilMoisture,
     required this.temp,
     required this.recordedAt,
+    this.hasRecordedAt = true,
+    this.sourceType = 'none',
+    this.sourceLabel = 'Chưa gắn cảm biến',
+    this.batteryPct,
+    this.isDevicePaired = false,
+    this.deviceTokenPrefix,
+    this.devicePairedAt,
     this.isConfirmed = false,
     List<int>? assignedCaretakerIds,
   }) : assignedCaretakerIds = assignedCaretakerIds ?? [];
 
-  int get delayMinutes => DateTime.now().difference(recordedAt).inMinutes;
-  bool get isStale => delayMinutes > 60;
-  bool get isTooDry => soilMoisture < moistureMin;
-  bool get isTooWet => soilMoisture > moistureMax;
+  bool get hasData => sourceType != 'none' && hasRecordedAt;
+  bool get isNoSensor => !hasData;
+  bool get isSimulatedData => hasData && sourceType == 'simulator';
+  bool get isManualData => hasData && sourceType == 'manual_input';
+  bool get isRealSensorData => hasData && sourceType == 'iot_device';
+
+  int get delayMinutes =>
+      !hasData ? 0 : DateTime.now().difference(recordedAt).inMinutes;
+  int get staleThresholdMinutes => sourceType == 'manual_input' ? 1440 : 60;
+  bool get isStale => hasData && delayMinutes > staleThresholdMinutes;
+  bool get isSensorOnline =>
+      (sourceType == 'iot_device' || sourceType == 'simulator') &&
+      hasData &&
+      !isStale;
+  bool get isTooDry => hasData && soilMoisture < moistureMin;
+  bool get isTooWet => hasData && soilMoisture > moistureMax;
   bool get isOutOfThreshold => isTooDry || isTooWet;
-  bool get needsFieldCheck => isOutOfThreshold && !isConfirmed;
+  bool get needsFieldCheck =>
+      hasData && !isStale && isOutOfThreshold && !isConfirmed;
+
+  String get sourceBadgeLabel {
+    switch (sourceType) {
+      case 'iot_device':
+        return 'Cảm biến thật';
+      case 'simulator':
+        return 'Dữ liệu mô phỏng';
+      case 'manual_input':
+        return 'Nhập tay';
+      default:
+        return 'Chưa gắn cảm biến';
+    }
+  }
+
+  String get moistureDisplay =>
+      hasData ? '${soilMoisture.toStringAsFixed(1)}%' : '--%';
+  String get tempDisplay =>
+      hasData ? '${temp.toStringAsFixed(1)}°C' : '--°C';
 
   String get statusLabel {
-    if (isStale) return 'Số liệu chưa cập nhật';
+    if (!hasData) return 'Chưa gắn cảm biến';
+    if (isStale) {
+      return sourceType == 'manual_input'
+          ? 'Số liệu nhập tay cũ'
+          : 'Mất tín hiệu / số liệu cũ';
+    }
     if (needsFieldCheck) {
       return isTooDry ? 'Cần tưới kiểm tra' : 'Ẩm cao – cần kiểm tra';
     }
@@ -144,6 +197,7 @@ class FarmZone {
   }
 
   String get lastUpdatedLabel {
+    if (!hasData) return 'Chưa có số liệu đo';
     final mins = delayMinutes < 0 ? 0 : delayMinutes;
     if (mins < 1) return 'Vừa cập nhật';
     if (mins < 60) return '$mins phút trước';
@@ -171,6 +225,34 @@ class FarmZone {
     final tempVal = json['temp'] ?? json['temperature'];
     final rawId = json['id'];
     final rawOwnerId = json['owner_id'];
+    final rawRecorded = json['recorded_at']?.toString();
+    final parsedRecorded = (rawRecorded != null && rawRecorded.isNotEmpty)
+        ? DateTime.tryParse(rawRecorded)?.toLocal()
+        : null;
+    final rawSource = (json['source_type'] ?? '').toString().trim().toLowerCase();
+    final sourceType = rawSource.isNotEmpty
+        ? rawSource
+        : (parsedRecorded != null ? 'simulator' : 'none');
+    final rawMoisture = (json['soil_moisture'] as num?)?.toDouble();
+    final rawTemp = (tempVal as num?)?.toDouble();
+    final hasValidData =
+        sourceType != 'none' && parsedRecorded != null && rawMoisture != null;
+    final rawPairedAt = json['device_paired_at']?.toString();
+
+    String labelFallback;
+    switch (sourceType) {
+      case 'iot_device':
+        labelFallback = 'Cảm biến thật';
+        break;
+      case 'simulator':
+        labelFallback = 'Dữ liệu mô phỏng';
+        break;
+      case 'manual_input':
+        labelFallback = 'Nhập tay';
+        break;
+      default:
+        labelFallback = 'Chưa gắn cảm biến';
+    }
 
     return FarmZone(
       id: rawId is int ? rawId : (int.tryParse(rawId?.toString() ?? '') ?? 0),
@@ -182,11 +264,18 @@ class FarmZone {
       nodeId: json['node_id']?.toString() ?? 'NODE-01',
       moistureMin: (json['moisture_min'] as num?)?.toDouble() ?? 60.0,
       moistureMax: (json['moisture_max'] as num?)?.toDouble() ?? 80.0,
-      soilMoisture: (json['soil_moisture'] as num?)?.toDouble() ?? 65.0,
-      temp: (tempVal as num?)?.toDouble() ?? 29.5,
-      recordedAt: json['recorded_at'] != null
-          ? (DateTime.tryParse(json['recorded_at'].toString()) ?? DateTime.now())
-          : DateTime.now(),
+      soilMoisture: rawMoisture ?? 0.0,
+      temp: rawTemp ?? 0.0,
+      recordedAt: parsedRecorded ?? DateTime.fromMillisecondsSinceEpoch(0),
+      hasRecordedAt: hasValidData,
+      sourceType: sourceType,
+      sourceLabel: json['source_label']?.toString() ?? labelFallback,
+      batteryPct: (json['battery_pct'] as num?)?.toInt(),
+      isDevicePaired: json['is_device_paired'] == true,
+      deviceTokenPrefix: json['device_token_prefix']?.toString(),
+      devicePairedAt: (rawPairedAt != null && rawPairedAt.isNotEmpty)
+          ? DateTime.tryParse(rawPairedAt)?.toLocal()
+          : null,
       isConfirmed: json['is_confirmed'] == true,
       assignedCaretakerIds: parsedCaretakers,
     );
@@ -288,6 +377,24 @@ class MaterialItem {
     required this.verifiedAt,
     required this.isApproved,
   });
+
+  factory MaterialItem.fromJson(Map<String, dynamic> json) {
+    return MaterialItem(
+      id: (json['id'] as num).toInt(),
+      name: (json['name'] ?? '').toString(),
+      category: (json['category'] ?? 'Vật tư').toString(),
+      specUnit: (json['spec_unit'] ?? 'Theo quy cách nguồn').toString(),
+      refPrice: json['ref_price'] == null
+          ? null
+          : (json['ref_price'] as num).toDouble(),
+      composition: (json['composition'] ?? '').toString(),
+      usageGuide: (json['usage_guide'] ?? '').toString(),
+      sourceName: (json['source_name'] ?? '').toString(),
+      sourceUrl: (json['source_url'] ?? '').toString(),
+      verifiedAt: (json['verified_at'] ?? '').toString(),
+      isApproved: json['is_approved'] == true,
+    );
+  }
 }
 
 class SubscriptionTx {
