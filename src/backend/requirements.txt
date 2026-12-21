@@ -31,3 +31,5 @@ uvicorn==0.51.0
 
 qrcode
 pillow
+
+beautifulsoup4
