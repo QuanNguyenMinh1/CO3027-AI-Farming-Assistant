@@ -15,7 +15,6 @@ from sqlalchemy import text
 from app.database import Base, SessionLocal, engine
 from app.models import FarmZone
 from app.routers.auth_billing import router as auth_billing_router
-from app.routers.marketplace import router as marketplace_router
 from app.routers.telemetry import router as telemetry_router
 from app.services.supply_crawler import start_supply_scheduler
 
@@ -149,7 +148,6 @@ seed_initial_agronomy_data()
 
 app.include_router(telemetry_router, prefix="/api/v1")
 app.include_router(auth_billing_router, prefix="/api/v1")
-app.include_router(marketplace_router, prefix="/api/v1")
 
 SETTLED_TXNS = set()
 

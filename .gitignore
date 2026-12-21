@@ -1,11 +1,32 @@
-ngrok.yml
+# Secrets & local config
 .env
+.env.*
+!.env.example
+ngrok.yml
 *.log
+
+# Python / FastAPI
+venv/
+.venv/
 __pycache__/
-*.pyc
-src/mobile/.dart_tool/
-src/mobile/build/windows/
-src/mobile/build/linux/
-src/mobile/build/android/
-backup_data.sql
-web_proxy.py
+*.py[cod]
+uploads/
+
+# Flutter
+.dart_tool/
+.build/
+.flutter-plugins
+.flutter-plugins-dependencies
+.idea/
+.vscode/
+
+# Ignore mọi thư mục build/, nhưng giữ lại src/mobile/build/web/
+build/
+!src/mobile/build/
+src/mobile/build/*
+!src/mobile/build/web/
+
+# OS junk
+.DS_Store
+Thumbs.db
+desktop.ini
